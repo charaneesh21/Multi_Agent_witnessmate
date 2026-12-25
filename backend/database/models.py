@@ -161,3 +161,21 @@ class Alert(Base):
 
     # relationships
     company: Mapped["Company"] = relationship("Company", back_populates="alerts")
+
+
+# ---------------------------------------------------------------------------
+# AgentAuditLog  (one row per agent decision - see governance/audit.py)
+# ---------------------------------------------------------------------------
+class AgentAuditLog(Base):
+    __tablename__ = "agent_audit_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # Deliberately not a foreign key: deleting a company must not erase its history.
+    company_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    agent: Mapped[str] = mapped_column(String(64), nullable=False)
+    action: Mapped[str] = mapped_column(String(255), nullable=False)   # "llm:<model>" | "tool:<name>" | "verdict:submission"
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)  # allowed | blocked | shadow
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )

@@ -14,7 +14,7 @@ GET   /api/admin/reports/history        List past generated reports
 GET   /api/admin/reports/{id}           Fetch a specific report
 """
 
-from datetime import date, datetime
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agents.analyst_agent import AnalystAgent
 from agents.manager import ManagerAgent
 from backend.auth import require_admin
+from backend.clock import day_range, utc_now
 from backend.database.connection import get_db
 from backend.schemas.admin import (
     AlertItemResponse,
@@ -49,7 +50,7 @@ async def dashboard(
 ):
     """Return today's KPIs for this CEO's company only."""
     company_id = int(payload["company_id"])
-    today = date.today().isoformat()
+    today = day_range()
 
     total = await db.execute(
         text("SELECT COUNT(*) FROM employees WHERE company_id = :cid"),
@@ -60,16 +61,18 @@ async def dashboard(
     submitted = await db.execute(
         text("SELECT COUNT(*) FROM daily_submissions ds "
              "JOIN employees e ON ds.employee_id = e.id "
-             "WHERE e.company_id = :cid AND DATE(ds.submitted_at) = :today"),
-        {"cid": company_id, "today": today}
+             "WHERE e.company_id = :cid "
+             "AND datetime(ds.submitted_at) >= :start AND datetime(ds.submitted_at) < :end"),
+        {"cid": company_id, "start": today.start, "end": today.end}
     )
     submissions_today = submitted.scalar() or 0
 
     morale = await db.execute(
         text("SELECT AVG(ds.mood) FROM daily_submissions ds "
              "JOIN employees e ON ds.employee_id = e.id "
-             "WHERE e.company_id = :cid AND DATE(ds.submitted_at) = :today"),
-        {"cid": company_id, "today": today}
+             "WHERE e.company_id = :cid "
+             "AND datetime(ds.submitted_at) >= :start AND datetime(ds.submitted_at) < :end"),
+        {"cid": company_id, "start": today.start, "end": today.end}
     )
     avg_morale = round(morale.scalar() or 0.0, 2)
 
@@ -80,7 +83,7 @@ async def dashboard(
     open_alerts = alerts.scalar() or 0
 
     return KPISummaryResponse(
-        date=today,
+        date=today.day.isoformat(),
         total_employees=total_employees,
         submissions_today=submissions_today,
         missed_submissions=total_employees - submissions_today,
@@ -181,7 +184,7 @@ async def resolve_alert(
             "WHERE id = :id AND company_id = :cid"
         ),
         {
-            "now": datetime.utcnow().isoformat(),
+            "now": utc_now().isoformat(),
             "id": alert_id,
             "cid": company_id,
         },
@@ -198,7 +201,7 @@ async def team_status(
     db: AsyncSession = Depends(get_db),
 ):
     company_id = int(payload["company_id"])
-    today = date.today().isoformat()
+    today = day_range()
 
     rows = (
         await db.execute(
@@ -213,12 +216,13 @@ async def team_status(
                 FROM employees e
                 LEFT JOIN daily_submissions ds
                     ON e.id = ds.employee_id
-                    AND DATE(ds.submitted_at) = :today
+                    AND datetime(ds.submitted_at) >= :start
+                    AND datetime(ds.submitted_at) < :end
                 WHERE e.company_id = :cid
                 ORDER BY e.name
                 """
             ),
-            {"today": today, "cid": company_id},
+            {"start": today.start, "end": today.end, "cid": company_id},
         )
     ).fetchall()
 

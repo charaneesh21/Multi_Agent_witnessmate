@@ -4,6 +4,7 @@ Central application configuration loaded from environment variables.
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings  # pip: pydantic-settings
@@ -12,6 +13,15 @@ from pydantic_settings import BaseSettings  # pip: pydantic-settings
 class Settings(BaseSettings):
     # ── Groq ──────────────────────────────────────────────────────────────────
     groq_api_key: str = Field(..., env="GROQ_API_KEY")
+
+    # The ONLY place model names are written. When Groq retires one, change it here
+    # or set GROQ_MAIN_MODEL / GROQ_FAST_MODEL in .env.
+    groq_main_model: str = "openai/gpt-oss-120b"  # Research, Analyst, Writer
+    groq_fast_model: str = "openai/gpt-oss-20b"   # Watchdog
+
+    # How long a model "thinks" first: low, medium or high.
+    # Set to empty for a model without a thinking step.
+    groq_reasoning_effort: str = "low"
 
     # ── Application ───────────────────────────────────────────────────────────
     app_host: str = Field("0.0.0.0", env="APP_HOST")
@@ -27,6 +37,10 @@ class Settings(BaseSettings):
     jwt_secret_key: str = Field(..., env="JWT_SECRET_KEY")
     jwt_algorithm: str = Field("HS256", env="JWT_ALGORITHM")
     jwt_expire_hours: int = Field(8, env="JWT_EXPIRE_HOURS")
+
+    # ── Governance ────────────────────────────────────────────────────────────
+    # GOVERNANCE_MODE: "enforce" blocks policy violations, "shadow" only logs them
+    governance_mode: Literal["shadow", "enforce"] = "enforce"
 
     # ── Config template ───────────────────────────────────────────────────────
     config_template: str = Field("tech_company.yaml", env="CONFIG_TEMPLATE")

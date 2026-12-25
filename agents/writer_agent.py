@@ -5,16 +5,14 @@ No tools; a single LLM call per method.
 
 from dataclasses import dataclass, field
 
-from groq import AsyncGroq
-
 from agents.analyst_agent import KPISummary
 from agents.research_agent import IntelligenceBrief
 from agents.watchdog_agent import AlertItem
 from config.settings import get_settings
+from governance.gateway import governed_llm_call
 
-settings = get_settings()
-
-MODEL = "llama-3.3-70b-versatile"
+AGENT = "writer"
+MODEL = get_settings().groq_main_model
 
 # Default section order – overridden by tech_company.yaml at runtime
 DEFAULT_SECTIONS = [
@@ -42,10 +40,7 @@ class ReportContext:
 # Agent class
 # ---------------------------------------------------------------------------
 class WriterAgent:
-    def __init__(self) -> None:
-        self._client = AsyncGroq(api_key=settings.groq_api_key)
-
-    async def compose_report(self, ctx: ReportContext) -> str:
+    async def compose_report(self, ctx: ReportContext, company_id: int) -> str:
         """
         Write the full daily executive brief as a markdown string.
         Sections follow the order defined in ctx.report_sections.
@@ -106,19 +101,23 @@ class WriterAgent:
             f"## Market Intelligence (raw)\n{ctx.market_brief.content}"
         )
 
-        response = await self._client.chat.completions.create(
+        msg = await governed_llm_call(
+            AGENT,
+            company_id,
             model=MODEL,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
             temperature=0.4,
-            max_tokens=2048,
+            max_tokens=4096,
         )
 
-        return response.choices[0].message.content or "_Report generation failed._"
+        return msg.content
 
-    async def compose_alert_summary(self, alerts: list[AlertItem]) -> str:
+    async def compose_alert_summary(
+        self, alerts: list[AlertItem], company_id: int
+    ) -> str:
         """
         Produce a short (≤ 5 bullet) plain-English alert summary for the
         dashboard notification panel.  Returns an empty string if no alerts.
@@ -130,7 +129,9 @@ class WriterAgent:
             f"[{a.severity.upper()}] {a.message}" for a in alerts[:10]
         )
 
-        response = await self._client.chat.completions.create(
+        msg = await governed_llm_call(
+            AGENT,
+            company_id,
             model=MODEL,
             messages=[
                 {
@@ -144,7 +145,7 @@ class WriterAgent:
                 {"role": "user", "content": alert_lines},
             ],
             temperature=0.2,
-            max_tokens=256,
+            max_tokens=1024,
         )
 
-        return response.choices[0].message.content or ""
+        return msg.content

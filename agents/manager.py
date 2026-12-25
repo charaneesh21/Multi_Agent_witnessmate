@@ -5,7 +5,7 @@ Public API (called by FastAPI routers):
   report  = await manager.run_daily_pipeline(db, company_id, company_name)
   verdict = await manager.handle_employee_submission(db, submission_data, company_id)
 """
-import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -13,13 +13,18 @@ import yaml
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agents.analyst_agent import AnalystAgent, KPISummary
-from agents.research_agent import ResearchAgent
+from agents.analyst_agent import AnalysisUnavailable, AnalystAgent, KPISummary
+from agents.research_agent import IntelligenceBrief, ResearchAgent
 from agents.watchdog_agent import AlertItem, WatchdogAgent, WatchdogVerdict
 from agents.writer_agent import ReportContext, WriterAgent
+from backend.clock import day_range, utc_now
 from config.settings import get_settings
+from governance.audit import save_alert
+from governance.gateway import AIBadAnswer
+from governance.policy import PolicyBlocked
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -48,7 +53,7 @@ async def _persist_report(
             "rtype": report_type,
             "content": content,
             "by": generated_by,
-            "now": datetime.utcnow().isoformat(),
+            "now": utc_now().isoformat(),
         },
     )
     await db.flush()
@@ -94,8 +99,8 @@ class ManagerAgent:
         company_name: str | None = None,
         target_date: date | None = None,
     ) -> PipelineResult:
-        if target_date is None:
-            target_date = date.today()
+        today = day_range(target_date)
+        target_date = today.day
 
         config = _load_template()
         report_sections: list[str] = (
@@ -109,7 +114,7 @@ class ManagerAgent:
             f"{company_name} industry trends, competitor news, and market updates"
         )
 
-        # Step 1: Direct SQL KPIs + Research in parallel
+        # Step 1: KPIs from direct SQL (the numbers never depend on an LLM)
         date_str = target_date.isoformat()
 
         emp_row = await db.execute(
@@ -121,16 +126,18 @@ class ManagerAgent:
         sub_row = await db.execute(
             text("SELECT COUNT(*) FROM daily_submissions ds "
                  "JOIN employees e ON ds.employee_id = e.id "
-                 "WHERE e.company_id = :cid AND DATE(ds.submitted_at) = :d"),
-            {"cid": company_id, "d": date_str}
+                 "WHERE e.company_id = :cid "
+                 "AND datetime(ds.submitted_at) >= :start AND datetime(ds.submitted_at) < :end"),
+            {"cid": company_id, "start": today.start, "end": today.end}
         )
         submissions_today = sub_row.scalar() or 0
 
         mood_row = await db.execute(
             text("SELECT AVG(ds.mood) FROM daily_submissions ds "
                  "JOIN employees e ON ds.employee_id = e.id "
-                 "WHERE e.company_id = :cid AND DATE(ds.submitted_at) = :d"),
-            {"cid": company_id, "d": date_str}
+                 "WHERE e.company_id = :cid "
+                 "AND datetime(ds.submitted_at) >= :start AND datetime(ds.submitted_at) < :end"),
+            {"cid": company_id, "start": today.start, "end": today.end}
         )
         avg_morale = round(mood_row.scalar() or 0.0, 2)
 
@@ -149,9 +156,10 @@ class ManagerAgent:
                 "SELECT e.name, e.department, ds.tasks_completed, ds.blockers, ds.next_day_plan "
                 "FROM daily_submissions ds "
                 "JOIN employees e ON ds.employee_id = e.id "
-                "WHERE e.company_id = :cid AND DATE(ds.submitted_at) = :d"
+                "WHERE e.company_id = :cid "
+                "AND datetime(ds.submitted_at) >= :start AND datetime(ds.submitted_at) < :end"
             ),
-            {"cid": company_id, "d": date_str},
+            {"cid": company_id, "start": today.start, "end": today.end},
         )
         submission_summaries = [
             {
@@ -164,7 +172,22 @@ class ManagerAgent:
             for row in sub_text_rows
         ]
 
-        market_brief = await self._research.gather_intelligence(research_topic)
+        # Analyst and Research are helpers: if one gives a bad answer, still send the
+        # report. If Groq itself is down, AIUnavailable stops the report right away.
+        try:
+            analysis = await self._analyst.analyze_submissions(db, company_id, target_date)
+            kpis.blocker_themes = analysis.blocker_themes
+        except (AnalysisUnavailable, PolicyBlocked, AIBadAnswer) as exc:
+            logger.warning("Blocker analysis skipped: %s", type(exc).__name__)
+            kpis.blocker_themes = ["Analysis unavailable"]
+
+        try:
+            market_brief = await self._research.gather_intelligence(company_id, research_topic)
+        except (PolicyBlocked, AIBadAnswer) as exc:
+            logger.warning("Market research skipped: %s", type(exc).__name__)
+            market_brief = IntelligenceBrief(
+                research_topic, "Market research was unavailable today. Add nothing else."
+            )
 
         # Step 2: Watchdog daily scan (scoped to company)
         alerts: list[AlertItem] = await self._watchdog.check_for_alerts(
@@ -181,7 +204,7 @@ class ManagerAgent:
             company_name=company_name,
             submission_summaries=submission_summaries,
         )
-        report_markdown: str = await self._writer.compose_report(ctx)
+        report_markdown: str = await self._writer.compose_report(ctx, company_id)
 
         # Step 4: Persist report scoped to company
         report_id = await _persist_report(
@@ -193,7 +216,7 @@ class ManagerAgent:
             report_markdown=report_markdown,
             kpis=kpis,
             alert_count=len(alerts),
-            generated_at=datetime.utcnow(),
+            generated_at=utc_now(),
         )
 
     # ------------------------------------------------------------------
@@ -206,23 +229,14 @@ class ManagerAgent:
         company_id: int,
     ) -> SubmissionResult:
         verdict: WatchdogVerdict = await self._watchdog.inspect_submission(
-            submission_data
+            submission_data, company_id
         )
 
         if verdict.action == "block":
-            await db.execute(
-                text(
-                    "INSERT INTO alerts "
-                    "(company_id, severity, message, resolved, created_at) "
-                    "VALUES (:cid, 'critical', :msg, 0, :now)"
-                ),
-                {
-                    "cid": company_id,
-                    "msg": f"Submission blocked: {verdict.reason}",
-                    "now": datetime.utcnow().isoformat(),
-                },
+            # Saved in its own transaction: rejecting the request rolls back "db".
+            await save_alert(
+                company_id, "critical", f"Submission blocked: {verdict.reason}"
             )
-            await db.flush()
             return SubmissionResult(
                 accepted=False,
                 verdict=verdict,
@@ -242,7 +256,7 @@ class ManagerAgent:
                 {
                     "cid": company_id,
                     "msg": f"Submission flagged for review: {verdict.reason}",
-                    "now": datetime.utcnow().isoformat(),
+                    "now": utc_now().isoformat(),
                 },
             )
             await db.flush()

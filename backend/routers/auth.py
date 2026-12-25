@@ -9,13 +9,14 @@ POST /api/auth/login/employee  Employee login
 """
 
 import bcrypt
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.auth import create_token
 from backend.database.connection import get_db
 from backend.database.models import Company, Employee
+from backend.login_limiter import check_login_rate
 from backend.schemas.auth import (
     CompanyRegisterRequest,
     EmployeeSelfRegisterRequest,
@@ -86,8 +87,10 @@ async def register_company(
 @router.post("/login/ceo", response_model=TokenResponse)
 async def ceo_login(
     body: LoginRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    check_login_rate(request, body.email)
     result = await db.execute(
         select(Company).where(Company.ceo_email == body.email)
     )
@@ -114,8 +117,10 @@ async def ceo_login(
 @router.post("/login/employee", response_model=TokenResponse)
 async def employee_login(
     body: LoginRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    check_login_rate(request, body.email)
     result = await db.execute(
         select(Employee).where(Employee.email == body.email)
     )

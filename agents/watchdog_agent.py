@@ -4,68 +4,23 @@ Now scoped to a specific company via company_id.
 """
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 
-from groq import AsyncGroq
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.clock import day_range, utc_now
 from config.settings import get_settings
+from governance.audit import record_decision
+from governance.gateway import governed_llm_call
+from governance.policy import ALLOWED, BLOCKED
 
-settings = get_settings()
-
-FAST_MODEL = "llama-3.1-8b-instant"
-SCAN_MODEL = "llama-3.3-70b-versatile"
+AGENT = "watchdog"
+MODEL = get_settings().groq_fast_model
 
 MORALE_ALERT_BELOW = 2
 MISSED_SUBMISSIONS_PCT_THRESHOLD = 20
-
-# ---------------------------------------------------------------------------
-# Tool specs
-# ---------------------------------------------------------------------------
-_DB_TOOL: dict = {
-    "type": "function",
-    "function": {
-        "name": "database_query",
-        "description": (
-            "Run a read-only SELECT query against the SQLite database. "
-            "Only SELECT statements are accepted."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "sql": {"type": "string", "description": "A SQL SELECT statement."},
-                "params": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Optional positional bind parameters.",
-                },
-            },
-            "required": ["sql"],
-        },
-    },
-}
-
-_ALERT_TOOL: dict = {
-    "type": "function",
-    "function": {
-        "name": "alert_sender",
-        "description": "Persist a new alert to the alerts table.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "severity": {
-                    "type": "string",
-                    "enum": ["low", "medium", "high", "critical"],
-                },
-                "message": {"type": "string"},
-            },
-            "required": ["severity", "message"],
-        },
-    },
-}
-
 
 # ---------------------------------------------------------------------------
 # Data containers
@@ -90,27 +45,18 @@ class AlertItem:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-async def _run_db_query(
-    db: AsyncSession, sql: str, params: list | None = None
-) -> list[dict]:
-    if not sql.strip().upper().startswith("SELECT"):
-        raise ValueError("Only SELECT statements are permitted.")
-    result = await db.execute(text(sql), params or {})
-    cols = list(result.keys())
-    return [dict(zip(cols, row)) for row in result.fetchall()]
-
-
 async def _persist_alert(
     db: AsyncSession, severity: str, message: str, company_id: int
 ) -> int:
+    today = day_range()
     # Check if same alert already exists and is unresolved today
     existing = await db.execute(
         text(
             "SELECT id FROM alerts WHERE company_id = :cid "
             "AND message = :msg AND resolved = 0 "
-            "AND DATE(created_at) = DATE('now')"
+            "AND datetime(created_at) >= :start AND datetime(created_at) < :end"
         ),
-        {"cid": company_id, "msg": message},
+        {"cid": company_id, "msg": message, "start": today.start, "end": today.end},
     )
     row = existing.fetchone()
     if row:
@@ -127,21 +73,6 @@ async def _persist_alert(
     return result.lastrowid
 
 
-def _build_tool_call_message(msg) -> dict:
-    return {
-        "role": "assistant",
-        "content": msg.content,
-        "tool_calls": [
-            {
-                "id": tc.id,
-                "type": "function",
-                "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-            }
-            for tc in (msg.tool_calls or [])
-        ],
-    }
-
-
 def _strip_code_fence(raw: str) -> str:
     raw = raw.strip()
     if raw.startswith("```"):
@@ -154,13 +85,12 @@ def _strip_code_fence(raw: str) -> str:
 # Agent class
 # ---------------------------------------------------------------------------
 class WatchdogAgent:
-    def __init__(self) -> None:
-        self._client = AsyncGroq(api_key=settings.groq_api_key)
-
     # ------------------------------------------------------------------
     # 1. Inline submission inspection (fast, no tool loop)
     # ------------------------------------------------------------------
-    async def inspect_submission(self, submission: dict) -> WatchdogVerdict:
+    async def inspect_submission(
+        self, submission: dict, company_id: int
+    ) -> WatchdogVerdict:
         system = (
             "You are a compliance watchdog. Review the employee submission below. "
             "Respond with ONLY a JSON object with these keys:\n"
@@ -180,27 +110,40 @@ class WatchdogAgent:
             f"Mood score: {submission.get('mood', '')}"
         )
 
-        response = await self._client.chat.completions.create(
-            model=FAST_MODEL,
+        msg = await governed_llm_call(
+            AGENT,
+            company_id,
+            model=MODEL,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user_content},
             ],
             temperature=0.0,
-            max_tokens=256,
+            max_tokens=1024,
+            timeout=20,
         )
 
-        raw = _strip_code_fence(response.choices[0].message.content or "{}")
+        raw = _strip_code_fence(msg.content or "")
         try:
             data = json.loads(raw)
-        except json.JSONDecodeError:
-            data = {"action": "flag", "reason": "Could not parse watchdog response.", "urgency_score": 0.5}
+            verdict = WatchdogVerdict(
+                action=str(data.get("action", "flag")).strip().lower(),
+                reason=str(data.get("reason") or ""),
+                urgency_score=float(data.get("urgency_score", 0.5)),
+            )
+        except (ValueError, TypeError, AttributeError):
+            verdict = WatchdogVerdict("flag", "Could not parse watchdog response.", 0.5)
+        if verdict.action not in ("pass", "flag", "block"):
+            verdict.action = "flag"  # unknown answer: let a human look
 
-        return WatchdogVerdict(
-            action=data.get("action", "flag"),
-            reason=data.get("reason", ""),
-            urgency_score=float(data.get("urgency_score", 0.5)),
+        await record_decision(
+            AGENT,
+            "verdict:submission",
+            BLOCKED if verdict.action == "block" else ALLOWED,
+            company_id,
+            f"{verdict.action}: {verdict.reason}",
         )
+        return verdict
 
     # ------------------------------------------------------------------
     # 2. Daily alert scan (direct SQL, no LLM hallucination)
@@ -212,9 +155,7 @@ class WatchdogAgent:
         company_name: str = "Your Company",
         target_date: date | None = None,
     ) -> list[AlertItem]:
-        if target_date is None:
-            target_date = date.today()
-        date_str = target_date.isoformat()
+        today = day_range(target_date)
 
         # 1. Total employees
         emp_row = await db.execute(
@@ -227,8 +168,9 @@ class WatchdogAgent:
         sub_row = await db.execute(
             text("SELECT COUNT(*) FROM daily_submissions ds "
                  "JOIN employees e ON ds.employee_id = e.id "
-                 "WHERE e.company_id = :cid AND DATE(ds.submitted_at) = :d"),
-            {"cid": company_id, "d": date_str}
+                 "WHERE e.company_id = :cid "
+                 "AND datetime(ds.submitted_at) >= :start AND datetime(ds.submitted_at) < :end"),
+            {"cid": company_id, "start": today.start, "end": today.end}
         )
         submissions_today = sub_row.scalar() or 0
 
@@ -236,8 +178,9 @@ class WatchdogAgent:
         mood_row = await db.execute(
             text("SELECT AVG(ds.mood) FROM daily_submissions ds "
                  "JOIN employees e ON ds.employee_id = e.id "
-                 "WHERE e.company_id = :cid AND DATE(ds.submitted_at) = :d"),
-            {"cid": company_id, "d": date_str}
+                 "WHERE e.company_id = :cid "
+                 "AND datetime(ds.submitted_at) >= :start AND datetime(ds.submitted_at) < :end"),
+            {"cid": company_id, "start": today.start, "end": today.end}
         )
         avg_mood = mood_row.scalar() or 0.0
 
@@ -277,7 +220,7 @@ class WatchdogAgent:
                 severity=r[1],
                 message=r[2],
                 resolved=bool(r[3]),
-                created_at=datetime.fromisoformat(r[4]) if r[4] else datetime.utcnow(),
+                created_at=datetime.fromisoformat(r[4]) if r[4] else utc_now(),
                 resolved_at=datetime.fromisoformat(r[5]) if r[5] else None,
             )
             for r in rows

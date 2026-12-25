@@ -19,9 +19,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import yaml
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.database.connection import init_db
@@ -30,6 +31,8 @@ from backend.routers import auth as auth_router
 from backend.routers import admin as admin_router
 from backend.routers import employee as employee_router
 from config.settings import get_settings
+from governance.gateway import AIUnavailable
+from governance.policy import PolicyBlocked
 
 _settings = get_settings()
 _FRONTEND = Path(__file__).parent.parent / "frontend"
@@ -81,6 +84,28 @@ def custom_openapi():
     return schema
 
 app.openapi = custom_openapi
+
+
+# ---------------------------------------------------------------------------
+# Governance: a blocked agent action becomes a clear 403 instead of a 500
+# ---------------------------------------------------------------------------
+@app.exception_handler(PolicyBlocked)
+async def policy_blocked_handler(_request: Request, _exc: PolicyBlocked):
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "This action was blocked by the AI governance policy."},
+    )
+
+
+@app.exception_handler(AIUnavailable)
+async def ai_unavailable_handler(_request: Request, _exc: AIUnavailable):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "The AI service is unavailable or busy right now. "
+            "Please try again in a few minutes."
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

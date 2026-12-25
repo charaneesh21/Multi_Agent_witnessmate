@@ -12,7 +12,7 @@ POST /api/employee/upload           Upload a file linked to today's submission
 """
 
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 import bcrypt
@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.manager import ManagerAgent
 from backend.auth import create_token, require_admin, require_employee
+from backend.clock import day_range, utc_now
 from backend.database.connection import get_db
 from backend.database.models import Employee
 from backend.schemas.employee import (
@@ -35,6 +36,7 @@ from backend.schemas.employee import (
     UploadResponse,
 )
 from config.settings import get_settings
+from governance.guardrails import redact_fields
 
 router = APIRouter(prefix="/api/employee", tags=["employee"])
 
@@ -147,16 +149,16 @@ async def submission_today(
     db: AsyncSession = Depends(get_db),
 ):
     emp_id = int(payload["sub"])
-    today = date.today().isoformat()
+    today = day_range()
 
     row = (
         await db.execute(
             text(
                 "SELECT id, submitted_at FROM daily_submissions "
-                "WHERE employee_id = :eid AND DATE(submitted_at) = :today "
+                "WHERE employee_id = :eid AND datetime(submitted_at) >= :start AND datetime(submitted_at) < :end "
                 "LIMIT 1"
             ),
-            {"eid": emp_id, "today": today},
+            {"eid": emp_id, "start": today.start, "end": today.end},
         )
     ).fetchone()
 
@@ -180,16 +182,16 @@ async def submit(
 ):
     emp_id = int(payload["sub"])
     company_id = int(payload["company_id"])
-    today = date.today().isoformat()
+    today = day_range()
 
     # Enforce one submission per day
     existing = (
         await db.execute(
             text(
                 "SELECT id FROM daily_submissions "
-                "WHERE employee_id = :eid AND DATE(submitted_at) = :today LIMIT 1"
+                "WHERE employee_id = :eid AND datetime(submitted_at) >= :start AND datetime(submitted_at) < :end LIMIT 1"
             ),
-            {"eid": emp_id, "today": today},
+            {"eid": emp_id, "start": today.start, "end": today.end},
         )
     ).fetchone()
 
@@ -199,9 +201,12 @@ async def submit(
             detail="You have already submitted your daily check-in today.",
         )
 
+    # Remove emails/phones/SSNs once, so the agents AND the database get clean text
+    clean = redact_fields(body.model_dump())
+
     # Watchdog inspection via Manager (fast, inline)
     result = await _manager.handle_employee_submission(
-        db, body.model_dump(), company_id=company_id
+        db, clean, company_id=company_id
     )
 
     if not result.accepted:
@@ -219,11 +224,11 @@ async def submit(
         ),
         {
             "eid": emp_id,
-            "tasks": body.tasks_completed,
-            "blockers": body.blockers,
-            "plan": body.next_day_plan,
-            "mood": body.mood,
-            "now": datetime.utcnow().isoformat(),
+            "tasks": clean["tasks_completed"],
+            "blockers": clean["blockers"],
+            "plan": clean["next_day_plan"],
+            "mood": clean["mood"],
+            "now": utc_now().isoformat(),
         },
     )
     await db.flush()
@@ -251,6 +256,25 @@ async def upload_file(
             detail=f"File type '.{suffix}' is not allowed.",
         )
 
+    # Check for today's submission BEFORE writing to disk, so a rejected upload
+    # leaves no file behind.
+    emp_id = int(payload["sub"])
+    today = day_range()
+    sub_row = (
+        await db.execute(
+            text(
+                "SELECT id FROM daily_submissions "
+                "WHERE employee_id = :eid AND datetime(submitted_at) >= :start AND datetime(submitted_at) < :end LIMIT 1"
+            ),
+            {"eid": emp_id, "start": today.start, "end": today.end},
+        )
+    ).fetchone()
+    if sub_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Please submit your daily check-in before uploading files.",
+        )
+
     content = await file.read()
     if len(content) > _MAX_BYTES:
         raise HTTPException(
@@ -260,38 +284,29 @@ async def upload_file(
 
     upload_dir = Path(_settings.upload_dir)
     upload_dir.mkdir(parents=True, exist_ok=True)
-    stored_name = f"{uuid.uuid4().hex}_{file.filename}"
-    stored_path = upload_dir / stored_name
-    stored_path.write_bytes(content)
+    # Path(...).name drops any folders the client put in the filename
+    stored_path = upload_dir / f"{uuid.uuid4().hex}_{Path(file.filename).name}"
 
-    emp_id = int(payload["sub"])
-    today = date.today().isoformat()
-    sub_row = (
-        await db.execute(
+    try:
+        stored_path.write_bytes(content)
+        res = await db.execute(
             text(
-                "SELECT id FROM daily_submissions "
-                "WHERE employee_id = :eid AND DATE(submitted_at) = :today LIMIT 1"
+                "INSERT INTO uploaded_files "
+                "(submission_id, original_name, stored_path, file_size_bytes, uploaded_at) "
+                "VALUES (:sid, :name, :path, :size, :now)"
             ),
-            {"eid": emp_id, "today": today},
+            {
+                "sid": sub_row[0],
+                "name": file.filename,
+                "path": str(stored_path),
+                "size": len(content),
+                "now": utc_now().isoformat(),
+            },
         )
-    ).fetchone()
-    submission_id = sub_row[0] if sub_row else None
-
-    res = await db.execute(
-        text(
-            "INSERT INTO uploaded_files "
-            "(submission_id, original_name, stored_path, file_size_bytes, uploaded_at) "
-            "VALUES (:sid, :name, :path, :size, :now)"
-        ),
-        {
-            "sid": submission_id,
-            "name": file.filename,
-            "path": str(stored_path),
-            "size": len(content),
-            "now": datetime.utcnow().isoformat(),
-        },
-    )
-    await db.flush()
+        await db.commit()
+    except Exception:
+        stored_path.unlink(missing_ok=True)  # DB save failed: remove the file we just wrote
+        raise
 
     return UploadResponse(
         file_id=res.lastrowid,

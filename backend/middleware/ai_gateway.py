@@ -4,9 +4,10 @@ AI Gateway – security and routing layer applied to every API request.
 Responsibilities (in order of execution):
   1. Rate limiting      – per-user, in-memory, sliding 60-second window
   2. Content filtering  – block submissions matching prohibited categories
-  3. PII scrubbing      – redact emails / phones / SSNs from request bodies
-  4. Request routing    – stamp request.state.target_agent for downstream use
-  5. Audit logging      – print structured log line (swap for DB in production)
+  3. Request routing    – stamp request.state.target_agent for downstream use
+  4. Request logging    – print structured log line
+
+PII redaction and the agent audit trail live in governance/.
 
 Configuration is loaded from the active YAML template at startup.
 """
@@ -18,19 +19,6 @@ from collections import defaultdict
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-
-# ---------------------------------------------------------------------------
-# PII regex patterns
-# ---------------------------------------------------------------------------
-_PII: dict[str, re.Pattern] = {
-    "email": re.compile(
-        r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"
-    ),
-    "phone": re.compile(
-        r"\b(\+?1[-.\s]?)?(\(?\d{3}\)?[-.\s]?)(\d{3}[-.\s]?\d{4})\b"
-    ),
-    "ssn": re.compile(r"\b\d{3}[-\s]?\d{2}[-\s]?\d{4}\b"),
-}
 
 # ---------------------------------------------------------------------------
 # Content-filter patterns  (basic keyword list – replace with an LLM-based
@@ -60,9 +48,6 @@ class AIGatewayMiddleware(BaseHTTPMiddleware):
         self._rpm_limit: int = (
             gateway.get("rate_limiting", {}).get("requests_per_minute_per_user", 20)
         )
-        self._pii_enabled: bool = (
-            gateway.get("pii_scrubbing", {}).get("enabled", True)
-        )
         self._filter_enabled: bool = (
             gateway.get("content_filter", {}).get("enabled", True)
         )
@@ -84,11 +69,14 @@ class AIGatewayMiddleware(BaseHTTPMiddleware):
 
         # ── 1. Rate limiting ──────────────────────────────────────────
         # Identify the caller by their Authorization header (preferred)
-        # or by client IP as a fallback (e.g. on login endpoint).
+        # or by client IP as a fallback.
         auth_header = request.headers.get("Authorization", "")
-        rate_key = auth_header if auth_header else (
-            request.client.host if request.client else "unknown"
-        )
+        client_ip = request.client.host if request.client else "unknown"
+        # Login/register callers have no token yet, so never trust a header there.
+        if path.startswith("/api/auth"):
+            rate_key = f"auth:{client_ip}"
+        else:
+            rate_key = auth_header or client_ip
 
         now = time.monotonic()
         window_start = now - 60.0
@@ -103,7 +91,7 @@ class AIGatewayMiddleware(BaseHTTPMiddleware):
             )
         hits.append(now)
 
-        # ── 2 & 3. Content filtering + PII scrubbing ──────────────────
+        # ── 2. Content filtering ─────────────────────────────────────
         # Only applies to requests that send a JSON body.
         content_type = request.headers.get("content-type", "")
         if (
@@ -113,7 +101,6 @@ class AIGatewayMiddleware(BaseHTTPMiddleware):
             raw_bytes = await request.body()
             body_text = raw_bytes.decode("utf-8", errors="ignore")
 
-            # Content filter – reject before touching PII
             if self._filter_enabled:
                 for pattern in _BLOCKED:
                     if pattern.search(body_text):
@@ -126,21 +113,7 @@ class AIGatewayMiddleware(BaseHTTPMiddleware):
                             },
                         )
 
-            # PII scrubbing – redact in-place
-            if self._pii_enabled:
-                for label, pattern in _PII.items():
-                    body_text = pattern.sub(f"[{label.upper()}-REDACTED]", body_text)
-
-            # Re-inject the (potentially scrubbed) body so downstream
-            # route handlers receive it normally via request.body().
-            scrubbed = body_text.encode("utf-8")
-
-            async def _receive():
-                return {"type": "http.request", "body": scrubbed, "more_body": False}
-
-            request = Request(request.scope, receive=_receive)
-
-        # ── 4. Routing annotation ─────────────────────────────────────
+        # ── 3. Routing annotation ─────────────────────────────────────
         if "/api/employee" in path:
             request.state.target_agent = self._employee_agent
         elif "/api/ceo" in path:
@@ -148,7 +121,7 @@ class AIGatewayMiddleware(BaseHTTPMiddleware):
         else:
             request.state.target_agent = "none"
 
-        # ── 5. Audit log ──────────────────────────────────────────────
+        # ── 4. Request log ──────────────────────────────────────────────
         # PII is never logged: we log only method, path, and target agent.
         # In production, replace this print with an async DB/queue write.
         print(

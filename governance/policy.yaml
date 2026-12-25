@@ -1,0 +1,26 @@
+# governance/policy.yaml
+# What each agent may do. Anything NOT listed here is denied by default.
+#
+#   models: "main" or "fast" - the real names are in config/settings.py
+#   tools:  tools the agent's LLM may use ([] = none)
+
+agents:
+  research:
+    models: [main]
+    tools: ["web_search"]
+
+  watchdog:
+    models: [fast]
+    tools: []
+
+  analyst:
+    models: [main]
+    tools:
+      - get_employee_count
+      - get_submissions_today
+      - get_average_mood
+      - get_blocker_texts
+
+  writer:
+    models: [main]
+    tools: []

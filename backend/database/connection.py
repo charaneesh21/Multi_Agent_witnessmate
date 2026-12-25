@@ -11,11 +11,16 @@ from config.settings import get_settings
 
 settings = get_settings()
 
+_CONNECT_ARGS = {
+    "check_same_thread": False,  # SQLite-specific; safe for async
+    "timeout": 15,  # if another write is in progress, wait up to 15s for it
+}
+
 # Async engine – aiosqlite driver required (pip: aiosqlite)
 engine = create_async_engine(
     settings.database_url,
     echo=(settings.app_env == "development"),   # log SQL in dev only
-    connect_args={"check_same_thread": False},  # SQLite-specific; safe for async
+    connect_args=_CONNECT_ARGS,
 )
 
 # Session factory – expire_on_commit=False avoids lazy-load errors after commit
@@ -24,6 +29,16 @@ AsyncSessionLocal = async_sessionmaker(
     class_=AsyncSession,
     expire_on_commit=False,
 )
+
+# Audit rows get their own single connection. Requests already hold a connection
+# while they wait for an audit row, so sharing one pool could deadlock when busy.
+audit_engine = create_async_engine(
+    settings.database_url,
+    pool_size=1,
+    max_overflow=0,
+    connect_args=_CONNECT_ARGS,
+)
+AuditSessionLocal = async_sessionmaker(bind=audit_engine, expire_on_commit=False)
 
 
 async def init_db() -> None:

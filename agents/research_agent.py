@@ -6,18 +6,19 @@ Swap _web_search_impl() for a paid search API (Tavily, Serper, Brave, etc.)
 to get richer results in production.
 """
 
+import asyncio
 import json
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from groq import AsyncGroq
-
 from config.settings import get_settings
+from governance.gateway import governed_llm_call, run_tool_calls
 
-settings = get_settings()
-
-MODEL = "llama-3.3-70b-versatile"
+AGENT = "research"
+MODEL = get_settings().groq_main_model
+MAX_SEARCH_ROUNDS = 3
+NO_NEWS = "No market news was found today. State exactly that and add nothing else."
 
 # ---------------------------------------------------------------------------
 # Tool spec
@@ -105,22 +106,9 @@ def _web_search_impl(query: str, max_results: int = 5) -> list[dict]:
     ]
 
 
-# ---------------------------------------------------------------------------
-# Helpers (shared with analyst; duplicated here to keep agents self-contained)
-# ---------------------------------------------------------------------------
-def _build_tool_call_message(msg) -> dict:
-    return {
-        "role": "assistant",
-        "content": msg.content,
-        "tool_calls": [
-            {
-                "id": tc.id,
-                "type": "function",
-                "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-            }
-            for tc in (msg.tool_calls or [])
-        ],
-    }
+async def _web_search(query: str, max_results: int = 5) -> list[dict]:
+    # The search is blocking code, so run it in a thread to keep the server responsive.
+    return await asyncio.to_thread(_web_search_impl, query, int(max_results))
 
 
 # ---------------------------------------------------------------------------
@@ -136,10 +124,9 @@ class IntelligenceBrief:
 # Agent class
 # ---------------------------------------------------------------------------
 class ResearchAgent:
-    def __init__(self) -> None:
-        self._client = AsyncGroq(api_key=settings.groq_api_key)
-
-    async def gather_intelligence(self, topic: str | None = None) -> IntelligenceBrief:
+    async def gather_intelligence(
+        self, company_id: int, topic: str | None = None
+    ) -> IntelligenceBrief:
         """
         Run an agentic loop: the LLM issues web_search tool calls to gather
         information, then composes a concise markdown market brief.
@@ -167,8 +154,20 @@ class ResearchAgent:
             },
         ]
 
-        while True:
-            response = await self._client.chat.completions.create(
+        found_sources = False
+
+        async def web_search(query: str, max_results: int = 5) -> list[dict]:
+            nonlocal found_sources
+            results = await _web_search(query, max_results)
+            # "No results" and "Search unavailable" entries have no url
+            found_sources = found_sources or any(r["url"] for r in results)
+            return results
+
+        # Phase 1: search. The LLM may stop early by writing its brief.
+        for _ in range(MAX_SEARCH_ROUNDS):
+            msg = await governed_llm_call(
+                AGENT,
+                company_id,
                 model=MODEL,
                 messages=messages,
                 tools=[_SEARCH_TOOL],
@@ -176,28 +175,30 @@ class ResearchAgent:
                 temperature=0.3,
                 max_tokens=2048,
             )
-            choice = response.choices[0]
-            msg = choice.message
+            if not msg.tool_calls:
+                break
+            messages += await run_tool_calls(
+                AGENT, company_id, msg, {"web_search": web_search}
+            )
 
-            if choice.finish_reason == "tool_calls" and msg.tool_calls:
-                messages.append(_build_tool_call_message(msg))
+        if not found_sources:
+            # Without sources the LLM makes news up, so never pass its text on.
+            return IntelligenceBrief(topic=topic, content=NO_NEWS)
 
-                for tc in msg.tool_calls:
-                    args = json.loads(tc.function.arguments)
-                    # _web_search_impl is synchronous but fast; acceptable here.
-                    # In production, wrap with asyncio.to_thread().
-                    results = _web_search_impl(
-                        args["query"], int(args.get("max_results", 5))
-                    )
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": json.dumps(results),
-                        }
-                    )
-            else:
-                return IntelligenceBrief(
-                    topic=topic,
-                    content=msg.content or "_No intelligence gathered._",
-                )
+        # Phase 2: still searching? Ask for the brief, with no tools on offer.
+        if msg.tool_calls:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "Stop searching. Write the brief now, using only the results above.",
+                }
+            )
+            msg = await governed_llm_call(
+                AGENT,
+                company_id,
+                model=MODEL,
+                messages=messages,
+                temperature=0.3,
+                max_tokens=2048,
+            )
+        return IntelligenceBrief(topic=topic, content=msg.content)

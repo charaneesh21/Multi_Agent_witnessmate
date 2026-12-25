@@ -15,7 +15,7 @@
 #   ceo_dashboard:    Which metrics, KPIs, and alert thresholds appear in the
 #                     executive view.
 #   ai_gateway:       Security rules applied before any prompt reaches an agent
-#                     (content filters, rate limits, PII scrubbing toggles).
+#                     (content filters, rate limits).
 
 # ---------------------------------------------------------------------------
 # Company metadata
@@ -65,35 +65,30 @@ employee_portal:
 # ---------------------------------------------------------------------------
 agents:
   manager:
-    model: "llama-3.3-70b-versatile"
     persona: >
       You are the orchestration manager for Acme Tech Inc.'s intelligence
       system. Route tasks to the correct specialist agent, synthesise their
       outputs, and return a single coherent response to the CEO dashboard.
 
   research:
-    model: "llama-3.3-70b-versatile"
     persona: >
       You are a research specialist. Gather external market data, news, and
       competitive intelligence relevant to the tech industry. Cite sources.
     tools: ["web_search"]
 
   analyst:
-    model: "llama-3.3-70b-versatile"
     persona: >
       You are a data analyst. Interpret employee submission data, identify
       trends, compute KPIs, and surface actionable insights for leadership.
     tools: ["database_query"]
 
   watchdog:
-    model: "llama-3.3-70b-versatile"
     persona: >
       You are a compliance and risk watchdog. Flag anomalies, policy
       violations, missed submissions, and security concerns in real time.
     tools: ["database_query", "alert_sender"]
 
   writer:
-    model: "llama-3.3-70b-versatile"
     persona: >
       You are an executive communications writer. Convert raw agent outputs
       into polished briefings, summaries, and reports for the CEO.
@@ -131,9 +126,6 @@ ai_gateway:
   content_filter:
     enabled: true
     block_categories: ["hate_speech", "self_harm", "illegal_activity"]
-  pii_scrubbing:
-    enabled: true
-    fields_to_scrub: ["email", "phone", "ssn"]
   rate_limiting:
     requests_per_minute_per_user: 20
   routing:
