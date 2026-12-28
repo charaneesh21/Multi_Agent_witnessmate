@@ -175,6 +175,11 @@
     <input type="password" id="ceo_password" placeholder="Min. 8 characters" />
   </div>
 
+  <div class="field">
+    <label>Signup Code</label>
+    <input type="password" id="signup_code" autocomplete="off" placeholder="From the person who runs this site" />
+  </div>
+
   <button class="btn" id="register-btn" onclick="handleRegister()">Create Account</button>
 
   <div class="footer">
@@ -192,12 +197,13 @@
     const industry= document.getElementById('industry').value;
     const email   = document.getElementById('ceo_email').value.trim();
     const password= document.getElementById('ceo_password').value;
+    const code    = document.getElementById('signup_code').value.trim();
 
     // Basic validation
     alert.className = 'alert';
     alert.style.display = 'none';
 
-    if (!name || !industry || !email || !password) {
+    if (!name || !industry || !email || !password || !code) {
       showAlert('error', 'All fields are required.');
       return;
     }
@@ -217,7 +223,8 @@
           company_name: name,
           industry: industry,
           ceo_email: email,
-          ceo_password: password
+          ceo_password: password,
+          signup_code: code
         })
       });
 

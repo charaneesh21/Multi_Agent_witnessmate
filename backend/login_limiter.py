@@ -1,8 +1,9 @@
 """backend/login_limiter.py
 Limits login attempts per (client IP + email).
 
-Request headers are ignored on purpose: the caller controls them, so a limit
-based on a header can be dodged by changing it. Counts live in memory, so they
+The IP is the visitor's real one, also behind Nginx: main.py takes it from the
+X-Forwarded-For header, but only if one of TRUSTED_PROXIES sent the request.
+Anyone else could write anything in that header to dodge the limit. Counts live in memory, so they
 reset on restart and are not shared between server processes.
 """
 

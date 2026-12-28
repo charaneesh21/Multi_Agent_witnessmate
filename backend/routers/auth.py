@@ -3,10 +3,14 @@ Unified authentication router.
 
 Endpoints
 ---------
-POST /api/auth/register     Company self-signup (creates company + CEO account)
+POST /api/auth/register     Company signup (creates company + CEO account, needs the signup code)
 POST /api/auth/login/ceo    Admin login
 POST /api/auth/login/employee  Employee login
+POST /api/auth/invite       Check an invite link
+POST /api/auth/register/employee  Employee signup (needs an invite link)
 """
+
+import secrets
 
 import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -16,14 +20,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.auth import create_token
 from backend.database.connection import get_db
 from backend.database.models import Company, Employee
+from backend.invites import check_invite, use_invite
 from backend.login_limiter import check_login_rate
 from backend.schemas.auth import (
     CompanyRegisterRequest,
     EmployeeSelfRegisterRequest,
     CompanyRegisterResponse,
+    InviteCheckRequest,
     LoginRequest,
     TokenResponse,
 )
+from config.settings import get_settings
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -39,8 +46,20 @@ def _verify(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode(), hashed.encode())
 
 
+def _check_signup_code(code: str) -> None:
+    expected = get_settings().company_signup_code
+    if not expected:
+        problem = "Company signup is closed."
+    # compare_digest takes the same time however wrong the code is
+    elif not secrets.compare_digest(code.strip().encode(), expected.encode()):
+        problem = "The signup code is missing or wrong. Ask the person who runs this site for it."
+    else:
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=problem)
+
+
 # ---------------------------------------------------------------------------
-# Company self-signup
+# Company signup (needs COMPANY_SIGNUP_CODE)
 # ---------------------------------------------------------------------------
 @router.post("/register", response_model=CompanyRegisterResponse, status_code=201)
 async def register_company(
@@ -48,9 +67,10 @@ async def register_company(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Any client (insurance company, startup, etc.) can register here.
-    Creates a Company row + CEO account in one step.
+    Creates a Company row + CEO account in one step, for anyone with the signup code.
     """
+    _check_signup_code(body.signup_code)
+
     # Check if CEO email already exists
     existing = await db.execute(
         select(Company).where(Company.ceo_email == body.ceo_email)
@@ -139,48 +159,41 @@ async def employee_login(
     })
     return TokenResponse(access_token=token)
 
+
 # ---------------------------------------------------------------------------
-# Employee self-registration
+# Employee self-registration (invite only)
 # ---------------------------------------------------------------------------
+@router.post("/invite")
+async def look_at_invite(body: InviteCheckRequest, db: AsyncSession = Depends(get_db)):
+    """Lets the signup page show the company name, or why the link doesn't work."""
+    company = await check_invite(db, body.invite)
+    return {"company": company.name}
+
+
 @router.post("/register/employee", status_code=201)
 async def register_employee_self(
     body: EmployeeSelfRegisterRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    """
-    Employees self-register by providing their company's admin email.
-    Automatically linked to the correct company.
-    """
-    # Find company by admin email
-    result = await db.execute(
-        select(Company).where(Company.ceo_email == body.admin_email)
-    )
-    company = result.scalar_one_or_none()
-    if company is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No company found with that admin email.",
-        )
+    """Create an employee in the company that made the invite link."""
+    company = await use_invite(db, body.invite)
 
-    # Check if employee email already exists
-    existing = await db.execute(
-        select(Employee).where(Employee.email == body.email)
-    )
+    # An error here undoes use_invite() too, so the link can be used again
+    existing = await db.execute(select(Employee).where(Employee.email == body.email))
     if existing.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An employee with this email already exists.",
         )
-
-    # Create employee
-    emp = Employee(
-        name=body.name,
-        email=body.email,
-        password_hash=_hash(body.password),
-        department=body.department,
-        company_id=company.id,
+    db.add(
+        Employee(
+            name=body.name,
+            email=body.email,
+            password_hash=_hash(body.password),
+            department=body.department,
+            company_id=company.id,
+        )
     )
-    db.add(emp)
     await db.commit()
 
     return {

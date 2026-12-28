@@ -229,6 +229,25 @@
     .btn-primary:hover    { background: var(--accent-h); }
     .btn-primary:disabled { opacity: .6; cursor: not-allowed; }
 
+    /* ── Invite link ── */
+    .invite-box {
+      background: var(--accent-lt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem 1.25rem;
+      margin-bottom: 1rem;
+      font-size: .875rem;
+    }
+    .invite-row { display: flex; gap: .625rem; margin-top: .625rem; }
+    .invite-row input {
+      flex: 1;
+      min-width: 0;
+      padding: .5rem .75rem;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: .8125rem;
+    }
+
     /* ── Report panel ── */
     .report-wrapper {
       background: var(--surface);
@@ -334,6 +353,7 @@
       transition: border-color .15s, color .15s;
       align-self: center;
     }
+    .reject-btn:hover { border-color: var(--error) !important; color: var(--error) !important; }
     .resolve-btn:hover { border-color: var(--success); color: var(--success); }
 
     /* ── Team table ── */
@@ -467,6 +487,10 @@
         <span class="nav-icon">🔔</span> Alerts
         <span class="nav-badge" id="nav-alert-badge" style="display:none"></span>
       </a>
+      <a class="nav-item" href="#approvals" data-section="approvals">
+        <span class="nav-icon">✋</span> Needs approval
+        <span class="nav-badge" id="nav-approval-badge" style="display:none"></span>
+      </a>
       <a class="nav-item" href="#team" data-section="team">
         <span class="nav-icon">👥</span> Team Status
       </a>
@@ -559,11 +583,32 @@
       </div>
     </section>
 
+    <!-- ── Needs approval ── -->
+    <section class="section" id="approvals">
+      <div class="section-header">
+        <h2>Needs approval</h2>
+        <span style="font-size:.8rem;color:var(--muted)" id="approval-count-label"></span>
+      </div>
+      <div class="alerts-list" id="approvals-list">
+        <div class="no-data">Loading…</div>
+      </div>
+    </section>
+
     <!-- ── Team Status ── -->
     <section class="section" id="team">
       <div class="section-header">
         <h2>Team Status</h2>
-        <span style="font-size:.8rem;color:var(--muted)" id="team-count-label"></span>
+        <div style="display:flex;align-items:center;gap:.875rem">
+          <span style="font-size:.8rem;color:var(--muted)" id="team-count-label"></span>
+          <button class="btn-primary" id="invite-btn">＋ Invite employee</button>
+        </div>
+      </div>
+      <div class="invite-box" id="invite-box" hidden>
+        <p id="invite-note"></p>
+        <div class="invite-row">
+          <input type="text" id="invite-link" aria-label="Invite link" readonly />
+          <button class="btn-primary" id="invite-copy">Copy</button>
+        </div>
       </div>
       <table class="team-table">
         <thead>
@@ -626,13 +671,17 @@
     function fmtDate(d = new Date()) {
       return d.toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
     }
+    // The server sends UTC times without a "Z", so add it or they show hours off
+    function parseUtc(iso) {
+      return new Date(/(Z|[+-]\d\d:\d\d)$/.test(iso) ? iso : iso.replace(' ', 'T') + 'Z');
+    }
     function fmtTime(iso) {
       if (!iso) return '—';
-      return new Date(iso).toLocaleTimeString('en-US', { hour:'2-digit', minute:'2-digit' });
+      return parseUtc(iso).toLocaleTimeString('en-US', { hour:'2-digit', minute:'2-digit' });
     }
     function fmtDateTime(iso) {
       if (!iso) return '—';
-      const d = new Date(iso);
+      const d = parseUtc(iso);
       return d.toLocaleDateString('en-US', { month:'short', day:'numeric' }) + ' ' +
              d.toLocaleTimeString('en-US', { hour:'2-digit', minute:'2-digit' });
     }
@@ -780,6 +829,7 @@
         const data = await res.json();
 
         loading.classList.remove('visible');
+        if (!res.ok) throw new Error(data.detail || 'Failed to generate report. Please try again.');
         panel.innerHTML = renderMarkdown(data.content);
         metaEl.textContent =
           `Report #${data.report_id} · Generated ${fmtDateTime(data.generated_at)} · ${data.alert_count} alert(s)`;
@@ -789,7 +839,7 @@
         loadHistory();
       } catch (err) {
         loading.classList.remove('visible');
-        panel.innerHTML = `<p style="color:var(--error)">Failed to generate report. Please try again.</p>`;
+        panel.innerHTML = `<p style="color:var(--error)">${escHtml(err.message)}</p>`;
       }
 
       btn.disabled    = false;
@@ -857,6 +907,62 @@
     }
 
     /* ══════════════════════════════════════════════
+       NEEDS APPROVAL
+    ══════════════════════════════════════════════ */
+    async function loadApprovals() {
+      const container = document.getElementById('approvals-list');
+      const badge     = document.getElementById('nav-approval-badge');
+      try {
+        const res   = await apiFetch('/api/admin/approvals');
+        if (!res.ok) throw new Error();
+        const items = await res.json();
+
+        document.getElementById('approval-count-label').textContent =
+          items.length ? `${items.length} waiting` : 'Nothing waiting';
+        badge.textContent   = items.length;
+        badge.style.display = items.length ? 'inline' : 'none';
+
+        if (!items.length) {
+          container.innerHTML = '<div class="no-data">✅ No check-ins need approval.</div>';
+          return;
+        }
+
+        // Employees wrote this text: always pass it through escHtml()
+        container.innerHTML = items.map(a => `
+          <div class="alert-item medium">
+            <div class="alert-body">
+              <div class="alert-message">${escHtml(a.employee_name || 'Unknown')} · ${escHtml(a.department || '—')}</div>
+              <div class="alert-time">${fmtDateTime(a.submitted_at)} · Held because: ${escHtml(a.reason)}</div>
+              <p><strong>Tasks:</strong> ${escHtml(a.tasks_completed || '—')}</p>
+              <p><strong>Blockers:</strong> ${escHtml(a.blockers || 'None')}</p>
+              <p><strong>Tomorrow:</strong> ${escHtml(a.next_day_plan || '—')}</p>
+            </div>
+            <button class="resolve-btn" data-id="${Number(a.id)}" data-action="approve">Approve</button>
+            <button class="resolve-btn reject-btn" data-id="${Number(a.id)}" data-action="reject">Reject</button>
+          </div>
+        `).join('');
+
+        container.querySelectorAll('button').forEach(btn => {
+          btn.addEventListener('click', () => decideApproval(btn));
+        });
+      } catch {
+        container.innerHTML = '<div class="no-data">Failed to load approvals.</div>';
+      }
+    }
+
+    async function decideApproval(btn) {
+      btn.parentElement.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      try {
+        const res = await apiFetch(
+          `/api/admin/approvals/${btn.dataset.id}/${btn.dataset.action}`, { method: 'POST' });
+        if (!res.ok) alert((await res.json()).detail || 'Could not save your decision.');
+      } catch {
+        alert('Could not save your decision. Please try again.');
+      }
+      loadApprovals();
+    }
+
+    /* ══════════════════════════════════════════════
        TEAM STATUS
     ══════════════════════════════════════════════ */
     async function loadTeam() {
@@ -895,6 +1001,41 @@
         tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--error);padding:1.5rem">Failed to load team data.</td></tr>';
       }
     }
+
+    /* ══════════════════════════════════════════════
+       INVITES
+    ══════════════════════════════════════════════ */
+    document.getElementById('invite-btn').addEventListener('click', async () => {
+      const btn = document.getElementById('invite-btn');
+      btn.disabled = true;
+      try {
+        const res  = await apiFetch('/api/admin/invites', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Could not create an invite link.');
+        // The part after "#" is never sent to a server, so it stays out of server logs
+        document.getElementById('invite-link').value = `${API}/employee/register/#invite=${data.code}`;
+        document.getElementById('invite-note').textContent =
+          `Send this link to one new employee. It works once, until ${fmtDateTime(data.expires_at)}. ` +
+          'Copy it now: it cannot be shown again.';
+        document.getElementById('invite-copy').textContent = 'Copy';
+        document.getElementById('invite-box').hidden = false;
+      } catch (err) {
+        alert(err.message);
+      }
+      btn.disabled = false;
+    });
+
+    document.getElementById('invite-copy').addEventListener('click', async () => {
+      const link = document.getElementById('invite-link');
+      link.select();
+      try {
+        await navigator.clipboard.writeText(link.value);
+        document.getElementById('invite-copy').textContent = '✓ Copied';
+      } catch {
+        // Browsers only allow copying on https or localhost. The link is selected already.
+        document.getElementById('invite-copy').textContent = 'Press Ctrl/⌘+C';
+      }
+    });
 
     /* ══════════════════════════════════════════════
        REPORT HISTORY
@@ -954,6 +1095,7 @@
     function refreshAll() {
       loadKPIs();
       loadAlerts();
+      loadApprovals();
       loadTeam();
       loadHistory();
     }

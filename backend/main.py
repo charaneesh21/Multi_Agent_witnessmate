@@ -15,6 +15,7 @@ API:
     http://localhost:8000/docs        →  Swagger UI
 """
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -24,15 +25,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from backend.database.connection import init_db
 from backend.middleware.ai_gateway import AIGatewayMiddleware
+from backend.middleware.allowed_websites import AllowedWebsitesMiddleware
 from backend.routers import auth as auth_router
 from backend.routers import admin as admin_router
 from backend.routers import employee as employee_router
-from config.settings import get_settings
+from config.settings import get_settings, split_list
 from governance.gateway import AIUnavailable
 from governance.policy import PolicyBlocked
+from governance.tracing import setup_tracing, shutdown_tracing
 
 _settings = get_settings()
 _FRONTEND = Path(__file__).parent.parent / "frontend"
@@ -44,7 +48,10 @@ _FRONTEND = Path(__file__).parent.parent / "frontend"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    setup_tracing(_settings.otel_mode, _settings.otel_exporter_otlp_endpoint)
     yield
+    # In a thread, because sending the last spans can take a few seconds
+    await asyncio.to_thread(shutdown_tracing)
 
 
 # ---------------------------------------------------------------------------
@@ -109,19 +116,9 @@ async def ai_unavailable_handler(_request: Request, _exc: AIUnavailable):
 
 
 # ---------------------------------------------------------------------------
-# CORS
-# ---------------------------------------------------------------------------
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-# ---------------------------------------------------------------------------
-# AI Gateway middleware
+# Middleware: code that every request passes through. The LAST one added runs
+# FIRST, so read this list from the bottom up:
+#   real visitor IP -> website allowed? -> CORS headers -> rate limits -> the app
 # ---------------------------------------------------------------------------
 def _load_config() -> dict:
     with open(_settings.active_template_path, encoding="utf-8") as fh:
@@ -129,6 +126,21 @@ def _load_config() -> dict:
 
 
 app.add_middleware(AIGatewayMiddleware, config=_load_config())
+
+_allowed_origins = split_list(_settings.allowed_origins)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins,
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+app.add_middleware(AllowedWebsitesMiddleware, allowed_origins=_allowed_origins)
+
+# Behind Nginx every visitor seems to have Nginx's IP. Nginx puts the real one in
+# the X-Forwarded-For header, which we believe only when Nginx itself sent it.
+_trusted_proxies = split_list(_settings.trusted_proxies)
+if _trusted_proxies:
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=_trusted_proxies)
 
 
 # ---------------------------------------------------------------------------

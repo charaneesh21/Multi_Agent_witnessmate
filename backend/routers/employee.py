@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.manager import ManagerAgent
 from backend.auth import create_token, require_admin, require_employee
+from backend.checkin_limit import count_checkin_try
 from backend.clock import day_range, utc_now
 from backend.database.connection import get_db
 from backend.database.models import Employee
@@ -36,6 +37,7 @@ from backend.schemas.employee import (
     UploadResponse,
 )
 from config.settings import get_settings
+from governance.approvals import hold_for_approval
 from governance.guardrails import redact_fields
 
 router = APIRouter(prefix="/api/employee", tags=["employee"])
@@ -201,12 +203,14 @@ async def submit(
             detail="You have already submitted your daily check-in today.",
         )
 
+    await count_checkin_try(db, emp_id)
+
     # Remove emails/phones/SSNs once, so the agents AND the database get clean text
     clean = redact_fields(body.model_dump())
 
     # Watchdog inspection via Manager (fast, inline)
     result = await _manager.handle_employee_submission(
-        db, clean, company_id=company_id
+        clean, company_id=company_id
     )
 
     if not result.accepted:
@@ -231,12 +235,14 @@ async def submit(
             "now": utc_now().isoformat(),
         },
     )
-    await db.flush()
+    if result.hold_reason:
+        hold_for_approval(db, company_id, insert.lastrowid, result.hold_reason)
+    await db.commit()
 
     return SubmissionResponse(
         submission_id=insert.lastrowid,
         message=result.message,
-        flagged=(result.verdict.action == "flag"),
+        flagged=result.hold_reason is not None,
     )
 
 

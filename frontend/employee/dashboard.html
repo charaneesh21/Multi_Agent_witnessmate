@@ -388,8 +388,12 @@
     function fmtDate(d = new Date()) {
       return d.toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' });
     }
+    // The server sends UTC times without a "Z", so add it or they show hours off
+    function parseUtc(iso) {
+      return new Date(/(Z|[+-]\d\d:\d\d)$/.test(iso) ? iso : iso.replace(' ', 'T') + 'Z');
+    }
     function fmtTime(iso) {
-      return new Date(iso).toLocaleTimeString('en-US', { hour:'2-digit', minute:'2-digit' });
+      return parseUtc(iso).toLocaleTimeString('en-US', { hour:'2-digit', minute:'2-digit' });
     }
     function fmtBytes(b) {
       return b < 1024 * 1024 ? `${(b/1024).toFixed(0)} KB` : `${(b/1024/1024).toFixed(1)} MB`;
@@ -555,9 +559,13 @@
       li.className = 'file-item';
       li.innerHTML = `
         <span class="file-icon">${fileIcon(file.name)}</span>
-        <span class="file-name" title="${file.name}">${file.name}</span>
+        <span class="file-name"></span>
         <span class="file-size">${fmtBytes(file.size)}</span>
         <span class="file-status loading">⏳</span>`;
+      // A file name can contain HTML. textContent and title only ever show it as text.
+      const nameEl = li.querySelector('.file-name');
+      nameEl.textContent = file.name;
+      nameEl.title       = file.name;
       fileList.appendChild(li);
       return li.querySelector('.file-status');
     }

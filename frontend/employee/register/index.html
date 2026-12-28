@@ -144,10 +144,12 @@
 
 <div class="card">
   <div class="logo">Employee<span>.</span>Portal</div>
-  <p class="subtitle">Create your account to get started</p>
+  <p class="subtitle" id="subtitle">Checking your invite link…</p>
 
   <div class="alert" id="alert"></div>
 
+  <!-- Hidden until the invite link has been checked -->
+  <div id="signup-form" hidden>
   <div class="field">
     <label>Full Name</label>
     <input type="text" id="name" placeholder="e.g. John Doe" />
@@ -179,15 +181,8 @@
     </select>
   </div>
 
-  <hr class="divider" />
-
-  <div class="field">
-    <label>Admin Email</label>
-    <input type="email" id="admin_email" placeholder="admin@yourcompany.com" />
-    <p class="hint">Ask your manager or admin for this email.</p>
-  </div>
-
   <button class="btn" id="register-btn" onclick="handleRegister()">Create Account</button>
+  </div>
 
   <div class="footer">
     Already have an account? <a href="/employee/">Sign in</a>
@@ -196,6 +191,46 @@
 
 <script>
   const API = window.location.origin;
+  // The link looks like /employee/register/#invite=CODE
+  const invite = new URLSearchParams(window.location.hash.slice(1)).get('invite');
+
+  async function checkInvite() {
+    const subtitle = document.getElementById('subtitle');
+    const needLink = (message) => {
+      subtitle.textContent = 'You need an invite link to sign up';
+      showAlert('error', message);
+    };
+    if (!invite) {
+      needLink('Ask your admin for an invite link, then open it here.');
+      return;
+    }
+    try {
+      const res = await fetch(`${API}/api/auth/invite`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invite })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        needLink(errorText(data, 'This invite link is not valid.'));
+        return;
+      }
+      subtitle.textContent = `Create your account to join ${data.company}`;
+      document.getElementById('signup-form').hidden = false;
+    } catch {
+      showAlert('error', 'Cannot reach the server. Please try again.');
+    }
+  }
+
+  // Validation errors arrive as a list, all others as plain text
+  function errorText(data, fallback) {
+    if (Array.isArray(data.detail)) return data.detail.map(d => d.msg).join('. ');
+    return data.detail || fallback;
+  }
+
+  // Opening a second link in the same tab only changes the part after "#"
+  window.addEventListener('hashchange', () => window.location.reload());
+  checkInvite();
 
   async function handleRegister() {
     const btn        = document.getElementById('register-btn');
@@ -204,12 +239,11 @@
     const email      = document.getElementById('email').value.trim();
     const password   = document.getElementById('password').value;
     const department = document.getElementById('department').value;
-    const adminEmail = document.getElementById('admin_email').value.trim();
 
     alertEl.className = 'alert';
     alertEl.style.display = 'none';
 
-    if (!name || !email || !password || !department || !adminEmail) {
+    if (!name || !email || !password || !department) {
       showAlert('error', 'All fields are required.');
       return;
     }
@@ -230,7 +264,7 @@
           email,
           password,
           department,
-          admin_email: adminEmail
+          invite
         })
       });
 
@@ -240,7 +274,7 @@
         showAlert('success', `✓ ${data.message} Redirecting to sign in...`);
         setTimeout(() => window.location.href = '/employee/', 2000);
       } else {
-        showAlert('error', data.detail || 'Registration failed. Please try again.');
+        showAlert('error', errorText(data, 'Registration failed. Please try again.'));
         btn.disabled = false;
         btn.textContent = 'Create Account';
       }

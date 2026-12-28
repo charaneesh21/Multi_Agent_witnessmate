@@ -40,12 +40,32 @@ class AlertItemResponse(BaseModel):
     resolved: bool
 
 
+class ApprovalItem(BaseModel):
+    id: int
+    submission_id: int
+    reason: str
+    status: str
+    decided_at: datetime | None
+    employee_name: str | None
+    department: str | None
+    tasks_completed: str | None
+    blockers: str | None
+    next_day_plan: str | None
+    mood: int | None
+    submitted_at: datetime
+
+
 class TeamMemberStatus(BaseModel):
     employee_id: int
     name: str | None
     department: str | None
     submitted: bool
     submitted_at: datetime | None = None
+
+
+class InviteResponse(BaseModel):
+    code: str  # shown once: the database keeps only a fingerprint of it
+    expires_at: datetime
 
 
 class DailyReportResponse(BaseModel):

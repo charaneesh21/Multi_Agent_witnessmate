@@ -9,12 +9,17 @@ GET   /api/admin/dashboard              KPI summary (analyst agent)
 GET   /api/admin/report/daily           Trigger full agent pipeline
 GET   /api/admin/alerts                 List unresolved alerts for this company
 PATCH /api/admin/alerts/{id}/resolve    Resolve an alert
+GET   /api/admin/approvals              List check-ins held for approval
+POST  /api/admin/approvals/{id}/approve Release the text to future reports
+POST  /api/admin/approvals/{id}/reject  Keep the text out of reports
+POST  /api/admin/invites                Create a one-time employee invite
 GET   /api/admin/team                   Per-employee submission status for today
 GET   /api/admin/reports/history        List past generated reports
 GET   /api/admin/reports/{id}           Fetch a specific report
 """
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import text
@@ -25,13 +30,18 @@ from agents.manager import ManagerAgent
 from backend.auth import require_admin
 from backend.clock import day_range, utc_now
 from backend.database.connection import get_db
+from backend.invites import create_invite
+from backend.report_limit import report_slot
 from backend.schemas.admin import (
     AlertItemResponse,
+    ApprovalItem,
     DailyReportResponse,
+    InviteResponse,
     KPISummaryResponse,
     ReportHistoryItem,
     TeamMemberStatus,
 )
+from governance.approvals import AlreadyDecided, decide, list_approvals
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -104,11 +114,12 @@ async def generate_daily_report(
     company_id = int(payload["company_id"])
     company_name = payload.get("company_name", "Your Company")
 
-    result = await _manager.run_daily_pipeline(
-        db,
-        company_id=company_id,
-        company_name=company_name,
-    )
+    async with report_slot(db, company_id):
+        result = await _manager.run_daily_pipeline(
+            db,
+            company_id=company_id,
+            company_name=company_name,
+        )
 
     return DailyReportResponse(
         report_id=result.report_id,
@@ -190,6 +201,59 @@ async def resolve_alert(
         },
     )
     return {"message": "Alert resolved", "alert_id": alert_id}
+
+
+# ---------------------------------------------------------------------------
+# Approvals
+# ---------------------------------------------------------------------------
+@router.get("/approvals", response_model=list[ApprovalItem])
+async def get_approvals(
+    status: Literal["pending", "approved", "rejected"] = "pending",
+    payload: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await list_approvals(db, int(payload["company_id"]), status)
+
+
+async def _decide_or_error(db: AsyncSession, payload: dict, approval_id: int, status: str) -> dict:
+    try:
+        found = await decide(db, int(payload["company_id"]), approval_id, status)
+    except AlreadyDecided:
+        raise HTTPException(status_code=409, detail="This check-in has already been decided.")
+    if not found:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    return {"approval_id": approval_id, "status": status}
+
+
+@router.post("/approvals/{approval_id}/approve")
+async def approve(
+    approval_id: int,
+    payload: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _decide_or_error(db, payload, approval_id, "approved")
+
+
+@router.post("/approvals/{approval_id}/reject")
+async def reject(
+    approval_id: int,
+    payload: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _decide_or_error(db, payload, approval_id, "rejected")
+
+
+# ---------------------------------------------------------------------------
+# Employee invites
+# ---------------------------------------------------------------------------
+@router.post("/invites", response_model=InviteResponse, status_code=201)
+async def new_invite(
+    payload: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """The company comes from the admin's login, so nobody can invite for another one."""
+    code, expires_at = await create_invite(db, int(payload["company_id"]))
+    return InviteResponse(code=code, expires_at=expires_at)
 
 
 # ---------------------------------------------------------------------------
