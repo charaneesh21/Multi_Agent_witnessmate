@@ -1,6 +1,6 @@
 """"Today" must follow the company's time zone, not UTC."""
 
-from datetime import date, datetime, timezone
+from datetime import date
 
 import pytest
 
@@ -13,21 +13,6 @@ CHECKIN = {
     "next_day_plan": "start the next",
     "mood": 4,
 }
-
-
-@pytest.fixture
-def set_time(monkeypatch):
-    """set_time(...) freezes the app's clock at a UTC moment."""
-
-    def _set(*utc_parts):
-        class FrozenDatetime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return datetime(*utc_parts, tzinfo=timezone.utc)
-
-        monkeypatch.setattr(clock, "datetime", FrozenDatetime)
-
-    return _set
 
 
 async def test_8pm_eastern_counts_as_today_everywhere(client, companies, groq, set_time):

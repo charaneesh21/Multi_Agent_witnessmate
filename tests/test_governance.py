@@ -2,12 +2,12 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
-import httpx
 import pytest
-from groq import APIConnectionError, BadRequestError, RateLimitError
+from sqlalchemy import text
 
-from agents import research_agent
+from agents import research_agent, watchdog_agent
 from agents.analyst_agent import AnalystAgent
 from backend.clock import day_range
 from backend.database.connection import AsyncSessionLocal
@@ -15,8 +15,9 @@ from config.settings import get_settings
 from governance.gateway import AIBadAnswer, AIUnavailable, governed_llm_call, governed_tool_call
 from governance.guardrails import redact_text
 from governance.policy import PolicyBlocked, get_policy_engine
-from tests.conftest import add_checkin, fetch, tool_call
+from tests.conftest import GROQ_400, GROQ_429, GROQ_DOWN, add_checkin, fetch, tool_call
 
+REAL_WEB_SEARCH = research_agent._web_search_impl  # saved before conftest replaces it
 EMAIL, PHONE, SSN = "bob@example.com", "(555) 123-4567", "123-45-6789"
 CHECKIN = {
     "tasks_completed": f"Emailed {EMAIL} about the launch",
@@ -27,10 +28,6 @@ CHECKIN = {
 TODAY = day_range().day.isoformat()
 
 MAIN_MODEL = get_settings().groq_main_model
-_REQUEST = httpx.Request("POST", "http://groq.test")
-GROQ_DOWN = APIConnectionError(request=_REQUEST)
-GROQ_400 = BadRequestError("LLM TEXT", response=httpx.Response(400, request=_REQUEST), body=None)
-GROQ_429 = RateLimitError("slow down", response=httpx.Response(429, request=_REQUEST), body=None)
 
 
 # ── PII ─────────────────────────────────────────────────────────────────────
@@ -94,7 +91,7 @@ async def test_analyst_cannot_read_another_company(companies, groq):
         tool_call("database_query", {"sql": "SELECT * FROM daily_submissions"}),
     ]
     async with AsyncSessionLocal() as db:
-        await AnalystAgent().analyze_submissions(db, companies.a.id)
+        await AnalystAgent().find_blocker_themes(db, companies.a.id)
 
     results = [m["content"] for m in groq.calls[-1]["messages"] if m["role"] == "tool"]
     assert json.loads(results[0]) == [{"blockers": "alpha blocker"}]
@@ -118,16 +115,79 @@ async def test_report_survives_a_broken_analyst(client, companies, groq):
     assert "Top blockers: Analysis unavailable" in groq.calls[-1]["messages"][1]["content"]
 
 
-async def test_market_news_without_sources_never_reaches_the_report(
-    client, companies, groq, monkeypatch
-):
-    monkeypatch.setattr(
-        research_agent, "_web_search_impl", lambda *a: [{"title": "No results", "url": ""}]
-    )
-    await client.get("/api/admin/report/daily", headers=companies.a.admin)
-    writer_prompt = groq.calls[-1]["messages"][1]["content"]
-    assert "No market news was found" in writer_prompt
-    assert "Market brief" not in writer_prompt  # what the fake LLM "made up"
+# ── Market news ─────────────────────────────────────────────────────────────
+async def _report(client, companies) -> str:
+    r = await client.get("/api/admin/report/daily", headers=companies.a.admin)
+    assert r.status_code == 200
+    return r.json()["content"]
+
+
+async def test_news_needs_a_source(client, companies, groq, monkeypatch):
+    # The fake LLM writes one line citing S1 and one line with no source
+    report = await _report(client, companies)
+    assert "- Market brief (http://x)" in report
+    assert "No source here" not in report
+
+    monkeypatch.setattr(research_agent, "_web_search_impl", lambda query: [])
+    report = await _report(client, companies)
+    assert report.endswith("## Market Intelligence\nNo market news was found today.")
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("- Up 5% [S1]", "- Up 5% (http://1)"),
+        ("- Up 5%[S1].", "- Up 5% (http://1)."),
+        ("* Up 5% 【S1】", "- Up 5% (http://1)"),
+        ("- Two [S1, S2]", "- Two (http://1, http://2)"),
+        ("- Half real [S1][S9]", "- Half real (http://1)"),
+        ("- Made up [S9]", research_agent.NO_NEWS),
+        ("- Made up (http://fake.com)", research_agent.NO_NEWS),
+    ],
+)
+def test_only_real_sources_survive(line, expected):
+    urls = {"S1": "http://1", "S2": "http://2"}
+    assert research_agent._keep_sourced_lines(line, urls) == expected
+
+
+async def test_research_uses_industry_and_date_not_company_name(client, companies, groq):
+    async with AsyncSessionLocal() as s:
+        await s.execute(text("UPDATE companies SET industry = 'Kite making'"))
+        await s.commit()
+    await _report(client, companies)
+    research = json.dumps([c for c in groq.calls if "web_search" in json.dumps(c.get("tools"))])
+    assert "Kite making" in research and TODAY in research
+    assert "Company a" not in research
+
+
+@pytest.mark.parametrize("key, expected", [("tvly-x", "tavily"), ("", "duckduckgo")])
+def test_tavily_is_used_only_with_a_key(monkeypatch, key, expected):
+    used = []
+    monkeypatch.setattr(get_settings(), "tavily_api_key", key)
+    for name in ("tavily", "duckduckgo"):
+        monkeypatch.setattr(research_agent, f"_{name}_search", lambda q, n=name: used.append(n) or [])
+    REAL_WEB_SEARCH("news")
+    assert used == [expected]
+
+
+def test_failed_search_means_no_results(monkeypatch):
+    def broken(query):
+        raise OSError("no network")
+
+    monkeypatch.setattr(research_agent, "_duckduckgo_search", broken)
+    assert REAL_WEB_SEARCH("news") == []
+
+
+async def test_writer_never_sees_why_a_checkin_was_blocked(client, companies, groq):
+    groq.verdict = {"action": "block", "reason": "REASONTEXT", "urgency_score": 1}
+    body = {"tasks_completed": "x" * 10, "next_day_plan": "y" * 10, "mood": 1}
+    await client.post("/api/employee/submission", json=body, headers=companies.a.employee)
+    groq.calls.clear()
+    await _report(client, companies)
+    assert "A check-in was blocked" in groq.everything_sent
+    assert "REASONTEXT" not in groq.everything_sent
+    alerts = (await client.get("/api/admin/alerts", headers=companies.a.admin)).json()
+    assert any("REASONTEXT" in a["message"] for a in alerts)  # the admin still sees it
 
 
 # ── Policy: enforce vs shadow ───────────────────────────────────────────────
@@ -240,3 +300,38 @@ async def test_blocked_submission_leaves_alert_and_audit_row(client, companies, 
         {"action": f"llm:{get_settings().groq_fast_model}", "decision": "allowed", "company_id": companies.a.id},
         {"action": "verdict:submission", "decision": "blocked", "company_id": companies.a.id},
     ]
+
+
+@pytest.mark.parametrize(
+    "tasks, filler",
+    [
+        ("asdf asdf asdf asdf asdf", True),
+        ("test test test", True),
+        ("qwe rty qwe rty qwe rty", True),
+        ("... --- ...", True),
+        ("Fixed the printer.", False),
+        ("Invoices", False),
+        ("Calls, calls and more calls with customers", False),
+        ("Отвечал на письма клиентов", False),
+    ],
+)
+def test_filler_text_is_recognised(tasks, filler):
+    assert watchdog_agent._is_filler(tasks) is filler
+
+
+@pytest.mark.parametrize("ai_says, expected", [("pass", "flag"), ("block", "block")])
+async def test_filler_is_held_even_if_the_ai_passes_it(monkeypatch, ai_says, expected):
+    async def fake_call(*args, **kwargs):
+        return SimpleNamespace(
+            content=json.dumps({"action": ai_says, "reason": "x", "urgency_score": 0.1})
+        )
+
+    async def no_audit(*args):
+        pass
+
+    monkeypatch.setattr(watchdog_agent, "governed_llm_call", fake_call)
+    monkeypatch.setattr(watchdog_agent, "record_decision", no_audit)
+    verdict = await watchdog_agent.WatchdogAgent().inspect_submission(
+        {"tasks_completed": "asdf asdf asdf"}, 1
+    )
+    assert verdict.action == expected

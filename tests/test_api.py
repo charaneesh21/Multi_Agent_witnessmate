@@ -10,7 +10,7 @@ PDF = {"file": ("notes.pdf", b"hello")}
 
 
 async def test_company_b_cannot_read_company_a(client, companies, groq):
-    groq.verdict = {"action": "flag", "reason": "check this", "urgency_score": 0.5}
+    groq.verdict = {"action": "block", "reason": "check this", "urgency_score": 0.5}
     await client.post("/api/employee/submission", json=CHECKIN, headers=companies.a.employee)
     report = (await client.get("/api/admin/report/daily", headers=companies.a.admin)).json()
     alerts = (await client.get("/api/admin/alerts", headers=companies.a.admin)).json()
