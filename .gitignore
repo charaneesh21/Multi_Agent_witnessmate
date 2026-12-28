@@ -1,8 +1,27 @@
+# Secrets (.env.example has no values, so it is allowed)
 .env
-__pycache__/
-*.pyc
-*.pyo
+.env.*
+!.env.example
+
+# Databases and uploaded files
 data/
 uploads/
 *.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Logs and saved eval results
+*.log
+logs/
+evals/results/
+evals/*.txt
+evals/*.json
+
+# Made by Python and the computer
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.pytest_cache/
 .DS_Store
