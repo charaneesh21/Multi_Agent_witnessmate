@@ -3,8 +3,14 @@
 #
 #   models: "main" or "fast" - the real names are in config/settings.py
 #   tools:  tools the agent's LLM may use ([] = none)
+#   delegate_to: agents in OTHER apps it may send work to over A2A (missing = none)
 
 agents:
+  manager:
+    models: []
+    tools: []
+    delegate_to: [research]
+
   research:
     models: [main]
     tools: ["web_search"]

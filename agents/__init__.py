@@ -1,5 +1,5 @@
-"""agents/__init__.py – public entry point for the agents package."""
+"""The agents package.
 
-from agents.manager import ManagerAgent
-
-__all__ = ["ManagerAgent"]
+Nothing is imported here on purpose: the Research service imports
+agents.research_agent, and must not load the Manager or any database code.
+"""

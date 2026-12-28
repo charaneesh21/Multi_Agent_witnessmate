@@ -173,9 +173,70 @@ class AgentAuditLog(Base):
     # Deliberately not a foreign key: deleting a company must not erase its history.
     company_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     agent: Mapped[str] = mapped_column(String(64), nullable=False)
-    action: Mapped[str] = mapped_column(String(255), nullable=False)   # "llm:<model>" | "tool:<name>" | "verdict:submission"
-    decision: Mapped[str] = mapped_column(String(16), nullable=False)  # allowed | blocked | shadow
+    action: Mapped[str] = mapped_column(String(255), nullable=False)   # "llm:<model>" | "tool:<name>" | "a2a:<agent>" | "verdict:submission" | "approval:<id>"
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)  # allowed | blocked | shadow | approved | rejected
     reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
+
+
+# ---------------------------------------------------------------------------
+# Approval  (a check-in waiting for a human - see governance/approvals.py)
+# ---------------------------------------------------------------------------
+class Approval(Base):
+    __tablename__ = "approvals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    submission_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("daily_submissions.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)  # pending | approved | rejected
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+# ---------------------------------------------------------------------------
+# Invite  (lets ONE employee join ONE company - see backend/invites.py)
+# ---------------------------------------------------------------------------
+class Invite(Base):
+    __tablename__ = "invites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Only a fingerprint of the code, so a stolen database holds no usable links
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+# ---------------------------------------------------------------------------
+# ReportRun  (one row per report started - see backend/report_limit.py)
+# ---------------------------------------------------------------------------
+class ReportRun(Base):
+    __tablename__ = "report_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# CheckinTry  (one row per check-in sent to the AI - see backend/checkin_limit.py)
+# ---------------------------------------------------------------------------
+class CheckinTry(Base):
+    __tablename__ = "checkin_tries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    employee_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

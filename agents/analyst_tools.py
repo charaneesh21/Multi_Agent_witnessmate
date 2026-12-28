@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.clock import day_range
+from governance.approvals import REPORTABLE_TEXT_SQL
 
 _TODAYS_SUBMISSIONS = (
     "FROM daily_submissions ds JOIN employees e ON ds.employee_id = e.id "
@@ -34,7 +35,8 @@ _QUERIES: dict[str, tuple[str, str]] = {
     ),
     "get_blocker_texts": (
         "The blockers employees reported for the day, as free text.",
-        f"SELECT ds.blockers {_TODAYS_SUBMISSIONS} "
+        "SELECT ds.blockers FROM daily_submissions ds JOIN employees e ON ds.employee_id = e.id "
+        f"WHERE e.company_id = :cid AND {REPORTABLE_TEXT_SQL} "
         "AND ds.blockers IS NOT NULL AND TRIM(ds.blockers) != ''",
     ),
 }

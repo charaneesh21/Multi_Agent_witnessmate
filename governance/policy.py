@@ -1,5 +1,6 @@
 """governance/policy.py
-Policy engine: decides whether an agent may make an LLM call or use a tool.
+Policy engine: decides whether an agent may make an LLM call, use a tool or
+delegate work to an agent in another app.
 
 It only decides. governance/gateway.py acts on the decision.
 """
@@ -53,6 +54,15 @@ class PolicyEngine:
             return self._violation(f"agent '{agent}' is not in the policy")
         if tool not in rules["tools"]:
             return self._violation(f"tool '{tool}' is not allowed for '{agent}'")
+        return Decision(ALLOWED)
+
+    def check_delegation(self, agent: str, target: str) -> Decision:
+        """May this agent send work to that agent in another app?"""
+        rules = self._agents.get(agent)
+        if rules is None:
+            return self._violation(f"agent '{agent}' is not in the policy")
+        if target not in rules.get("delegate_to", []):
+            return self._violation(f"'{agent}' may not delegate to '{target}'")
         return Decision(ALLOWED)
 
     def _violation(self, reason: str) -> Decision:
