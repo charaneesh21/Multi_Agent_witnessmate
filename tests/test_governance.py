@@ -15,6 +15,7 @@ from backend.clock import day_range
 from backend.database.connection import AsyncSessionLocal
 from backend.database.models import Employee
 from config.settings import get_settings
+from governance.audit import save_alert
 from governance.gateway import AIBadAnswer, AIUnavailable, governed_llm_call, governed_tool_call
 from governance.guardrails import redact_text
 from governance.policy import PolicyBlocked, get_policy_engine
@@ -185,14 +186,18 @@ async def test_writer_never_sees_alerts_and_report_never_says_why(client, compan
     groq.verdict = {"action": "block", "reason": "REASONTEXT", "urgency_score": 1}
     body = {"tasks_completed": "x" * 10, "next_day_plan": "y" * 10, "mood": 1}
     await client.post("/api/employee/submission", json=body, headers=companies.a.employee)
+    assert "Emp a" not in groq.everything_sent  # the Watchdog never gets the name
+    assert "Emp a" not in str(await fetch("SELECT * FROM agent_audit_log"))
     groq.calls.clear()
     report = await _report(client, companies)
     writer_input = groq.calls[-1]["messages"][1]["content"]
     for words in ("REASONTEXT", "broke a rule", "lert", "NOT submitted"):
         assert words not in writer_input
-    assert "REASONTEXT" not in groq.everything_sent + report
+    for words in ("REASONTEXT", "Emp a"):
+        assert words not in groq.everything_sent + report
+    # Only Active Alerts tells the admin who and why
     alerts = (await client.get("/api/admin/alerts", headers=companies.a.admin)).json()
-    assert any("REASONTEXT" in a["message"] for a in alerts)  # the admin still sees it
+    assert "Submission blocked: Sent by Emp a. REASONTEXT" in [a["message"] for a in alerts]
 
     # Code wrote the section: the two real alerts, each once
     section = report.split("## Risk & Alerts\n")[1].split("\n\n")[0].splitlines()
@@ -202,6 +207,27 @@ async def test_writer_never_sees_alerts_and_report_never_says_why(client, compan
     assert "Talk to the employee. There is nothing to approve. See Active Alerts." in blocked
     [missing] = [line for line in section if line.startswith("- **MEDIUM**")]
     assert "NOT submitted" in missing and "Recommended action:** Remind" in missing
+
+
+async def test_older_blocked_alert_without_a_name_still_works(client, companies):
+    old = "Submission blocked: REASONTEXT"
+    await save_alert(companies.a.id, "critical", old)
+    alerts = (await client.get("/api/admin/alerts", headers=companies.a.admin)).json()
+    assert [a["message"] for a in alerts] == [old]
+    report = await _report(client, companies)
+    assert "broke a rule and was not saved" in report and "REASONTEXT" not in report
+
+
+async def test_blocked_alert_for_someone_without_a_name(client, companies, groq):
+    async with AsyncSessionLocal() as s:
+        await s.execute(text("UPDATE employees SET name = NULL"))
+        await s.commit()
+    groq.verdict = {"action": "block", "reason": "why", "urgency_score": 1}
+    body = {"tasks_completed": "x" * 10, "next_day_plan": "y" * 10, "mood": 1}
+    await client.post("/api/employee/submission", json=body, headers=companies.a.employee)
+    [alert] = await fetch("SELECT message FROM alerts")
+    number = companies.a.employee_id
+    assert alert["message"] == f"Submission blocked: Sent by employee number {number}. why"
 
 
 def test_each_alert_type_has_its_own_action():
@@ -353,7 +379,7 @@ async def test_blocked_submission_leaves_alert_and_audit_row(client, companies, 
     assert alert == {
         "company_id": companies.a.id,
         "severity": "critical",
-        "message": "Submission blocked: threat",
+        "message": "Submission blocked: Sent by Emp a. threat",
     }
     rows = await fetch("SELECT action, decision, company_id FROM agent_audit_log ORDER BY id")
     assert rows == [

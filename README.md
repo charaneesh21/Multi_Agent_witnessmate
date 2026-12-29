@@ -79,7 +79,7 @@ As its own app, it gets only the industry and the date, never the company name o
 
 ## Test results
 
-**Tests:** 249 automated tests pass. They use a fake AI, so they cost nothing. Four of them click through the pages in a real Chrome browser.
+**Tests:** 251 automated tests pass. They use a fake AI, so they cost nothing. Four of them click through the pages in a real Chrome browser.
 
 **Evals:** these use the real AI models on 20 made-up check-ins. Some are normal, some are risky, and some try to trick the AI.
 

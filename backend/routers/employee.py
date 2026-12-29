@@ -206,6 +206,7 @@ async def submit(
     if existing:
         raise _already_submitted()
 
+    employee = await db.get(Employee, emp_id)
     await count_checkin_try(db, emp_id)
 
     # Remove emails/phones/SSNs once, so the agents AND the database get clean text
@@ -213,7 +214,9 @@ async def submit(
 
     # Watchdog inspection via Manager (fast, inline)
     result = await _manager.handle_employee_submission(
-        clean, company_id=company_id
+        clean,
+        company_id=company_id,
+        employee_name=(employee and employee.name) or f"employee number {emp_id}",
     )
 
     if not result.accepted:

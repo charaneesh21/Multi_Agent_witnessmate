@@ -3,7 +3,7 @@ Manager Agent – orchestrates all specialist agents.
 Public API (called by FastAPI routers):
   manager = ManagerAgent()
   report  = await manager.run_daily_pipeline(db, company_id, company_name)
-  verdict = await manager.handle_employee_submission(submission_data, company_id)
+  verdict = await manager.handle_employee_submission(submission_data, company_id, employee_name)
 """
 import logging
 from dataclasses import dataclass
@@ -271,12 +271,16 @@ class ManagerAgent:
         self,
         submission_data: dict,
         company_id: int,
+        employee_name: str,
     ) -> SubmissionResult:
+        """employee_name is only for the admin's alert. It is never sent to the AI."""
         with workflow_span("check_in", company_id):
-            return await self._handle_employee_submission(submission_data, company_id)
+            return await self._handle_employee_submission(
+                submission_data, company_id, employee_name
+            )
 
     async def _handle_employee_submission(
-        self, submission_data: dict, company_id: int
+        self, submission_data: dict, company_id: int, employee_name: str
     ) -> SubmissionResult:
         try:
             with agent_span("watchdog", company_id):
@@ -297,7 +301,7 @@ class ManagerAgent:
         if verdict.action == "block":
             # Saved in its own transaction: rejecting the request rolls back its session.
             await save_alert(
-                company_id, "critical", f"{BLOCKED_ALERT}{verdict.reason}"
+                company_id, "critical", f"{BLOCKED_ALERT}Sent by {employee_name}. {verdict.reason}"
             )
             return SubmissionResult(
                 accepted=False,
