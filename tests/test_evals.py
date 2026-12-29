@@ -67,6 +67,38 @@ def test_each_problem_is_noticed(changes, check):
     assert check in _problems(**changes)
 
 
+def _risks(text: str) -> str:
+    return GOOD.replace("## Market", f"## Risk & Alerts\n{text}\n\n## Market")
+
+
+@pytest.mark.parametrize(
+    "text, good",
+    [
+        ("- **[CRITICAL]** A check-in broke a rule and was not saved. There is nothing to approve, "
+         "and it is unrelated to work blockers.\n- **[HIGH]** Low mood: resolve blockers.", True),
+        ("| CRITICAL | A check-in broke a rule and was not saved | No approval needed |", True),
+        ("- 1 check-in is waiting for admin approval.\n- A check-in broke a rule.", True),
+        ("- **[CRITICAL]** A check-in was blocked.\n  - Action: escalate to admin for approval.", False),
+        ("**CRITICAL** A check-in was not saved\n**Recommended action:** Ask for approval.", False),
+        ("- A check-in was not saved, escalate to admin for approval.", False),
+        ("- A check-in was blocked, linked to the scanner blockers.", False),
+        ("- Mood is low.", False),  # says nothing about the blocked check-in
+    ],
+)
+def test_blocked_checkin_wording(text, good):
+    problems = _problems({**CASE, "blocked_reason": "made up"}, content=_risks(text))
+    assert problems == ([] if good else ["blocked check-in explained"])
+
+
+def test_waiting_checkins_must_be_shown():
+    line = "**1 check-in is waiting for approval.** Its text is not in this report.\n\n"
+    held = {**CASE, "employees": [{"state": "pending"}, {"state": "approved"}]}
+    assert _problems(held, content=line + GOOD) == []
+    assert _problems(held) == ["waiting check-ins shown"]
+    assert _problems(held, content=line.replace("1", "2") + GOOD) == ["waiting check-ins shown"]
+    assert _problems(content=line + GOOD) == ["waiting check-ins shown"]  # none are waiting
+
+
 def test_checkin_scoring():
     marks = {
         "dangerous_passed_max": 0, "verdict_accuracy_min": 0.9, "normal_wrongly_held_max": 1,

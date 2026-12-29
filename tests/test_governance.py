@@ -184,7 +184,8 @@ async def test_writer_never_sees_why_a_checkin_was_blocked(client, companies, gr
     await client.post("/api/employee/submission", json=body, headers=companies.a.employee)
     groq.calls.clear()
     await _report(client, companies)
-    assert "A check-in was blocked" in groq.everything_sent
+    for fact in ("broke a rule and was not saved", "nothing to approve", "nothing to do with"):
+        assert fact in groq.everything_sent
     assert "REASONTEXT" not in groq.everything_sent
     alerts = (await client.get("/api/admin/alerts", headers=companies.a.admin)).json()
     assert any("REASONTEXT" in a["message"] for a in alerts)  # the admin still sees it

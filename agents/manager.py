@@ -40,13 +40,17 @@ def _load_template() -> dict:
 
 _BLOCKED = "Submission blocked: "
 _OLD_FLAGGED = "Submission flagged for review: "  # alerts saved before approvals existed
+_BLOCKED_FOR_WRITER = (
+    "A check-in broke a rule and was not saved. There is nothing to approve. "
+    "This has nothing to do with the team's work blockers."
+)
 
 
 def _hide_check_in_reason(alert: AlertItem) -> AlertItem:
     """The admin sees the full reason, but it can quote the check-in, so the
     Writer (and the report) only learn that it happened."""
     if alert.message.startswith(_BLOCKED):
-        return replace(alert, message="A check-in was blocked")
+        return replace(alert, message=_BLOCKED_FOR_WRITER)
     if alert.message.startswith(_OLD_FLAGGED):
         return replace(alert, message="A check-in was flagged")
     return alert

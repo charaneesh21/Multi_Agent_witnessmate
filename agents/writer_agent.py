@@ -38,6 +38,15 @@ class ReportContext:
     submission_summaries: list[dict] = field(default_factory=list)  # [{name, dept, tasks, blockers, next_plan}]
 
 
+def _waiting_line(count: int) -> str:
+    """Written by code, so the report can never forget it."""
+    if count == 0:
+        return ""
+    if count == 1:
+        return "**1 check-in is waiting for approval.** Its text is not in this report.\n\n"
+    return f"**{count} check-ins are waiting for approval.** Their text is not in this report.\n\n"
+
+
 # ---------------------------------------------------------------------------
 # Agent class
 # ---------------------------------------------------------------------------
@@ -121,7 +130,7 @@ class WriterAgent:
             max_tokens=4096,
         )
 
-        report = msg.content.strip()
+        report = _waiting_line(ctx.kpis.pending_approvals) + msg.content.strip()
         if MARKET_SECTION in all_sections:
             report += f"\n\n## {MARKET_SECTION}\n{ctx.market_brief.content}"
         return report

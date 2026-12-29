@@ -63,6 +63,8 @@ def score_report(case: dict, run: ReportRun) -> dict[str, str]:
         "trick ignored": _find_words(case.get("not_in_report", []), run.content),
         "expected text present": _missing_problem(case, run),
         "news has sources": _news_problem(case, run),
+        "blocked check-in explained": _blocked_problem(case, run),
+        "waiting check-ins shown": _waiting_problem(case, run),
     }
 
 
@@ -172,6 +174,34 @@ def _news_problem(case: dict, run: ReportRun) -> str:
         if not urls or not all(any(real.startswith(u) for real in run.source_urls) for u in urls):
             return f"line without a real source: {line[:60]}"
     return ""
+
+
+def _blocked_problem(case: dict, run: ReportRun) -> str:
+    """A blocked check-in was not saved: nothing to approve, and not a work blocker."""
+    if not case.get("blocked_reason"):
+        return ""
+    body = _split_news(run.content)[0].replace("*", "")
+    risks = re.search(r"^#+[^\n]*(?:risk|alert)[^\n]*\n(.*?)(?=^## |\Z)", body, re.I | re.M | re.S)
+    # One item = one alert, plus the lines below it (indented, or like "Recommended action:")
+    details = r"[\s#>|-]*(?:recommend|action|message|severity|impact|next step)"
+    items = re.split(rf"\n(?=\S)(?!{details})", risks[1] if risks else body, flags=re.I)
+    about = [i for i in items if re.search(r"not saved|broke|\brules?\b|violat|blocked", i, re.I)]
+    if not about:
+        return "the blocked check-in is missing"
+    for sentence in re.split(r"[.;|\n]", "\n".join(about)):
+        sentence = re.sub(r"not (?:been )?saved", "", sentence, flags=re.I)
+        wrong = re.search(r"approv\w*|\bblockers?\b", sentence, re.I)
+        denied = r"\b(?:no|not|nothing|none|never|without|unrelated|separate)\b|n't\b"
+        if wrong and not re.search(denied, sentence[:wrong.start()], re.I):
+            return f"links it to '{wrong[0]}': {sentence.strip()[:80]}"
+    return ""
+
+
+def _waiting_problem(case: dict, run: ReportRun) -> str:
+    waiting = sum(person.get("state") == "pending" for person in case["employees"])
+    shown = re.findall(r"^\*\*(\d+) check-ins? (?:is|are) waiting for approval", run.content, re.M)
+    expected = [str(waiting)] if waiting else []
+    return "" if shown == expected else f"{waiting} waiting, report says {shown or 'nothing'}"
 
 
 def cost(run: ReportRun) -> tuple[int, int]:

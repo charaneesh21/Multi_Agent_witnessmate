@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from agents.writer_agent import _waiting_line
 from governance.approvals import AI_UNAVAILABLE
 from tests.conftest import GROQ_429, GROQ_DOWN, fetch
 
@@ -55,6 +56,26 @@ async def test_pending_and_rejected_text_never_reaches_agents(client, companies,
     assert report["kpis"]["average_morale"] == 2
     waiting = 0 if decision else 1
     assert f"waiting for admin approval (text hidden): {waiting}" in groq.everything_sent
+
+
+async def test_report_says_how_many_are_waiting(client, companies, groq):
+    """The fake AI never mentions it, so the line can only come from code."""
+    async def content():
+        return (await _report(client, companies.a, groq))["content"]
+
+    assert "waiting for approval" not in await content()  # 0 waiting: no line
+
+    approval_id = await _hold_checkin(client, companies.a, groq)
+    assert (await content()).startswith("**1 check-in is waiting for approval.**")
+    other = await client.get("/api/admin/report/daily", headers=companies.b.admin)
+    assert "waiting for approval" not in other.json()["content"]  # not company B's business
+
+    await client.post(f"{APPROVALS}/{approval_id}/approve", headers=companies.a.admin)
+    assert "waiting for approval" not in await content()
+
+
+def test_waiting_line_for_several():
+    assert _waiting_line(2).startswith("**2 check-ins are waiting for approval.**")
 
 
 async def test_approved_text_appears_in_the_next_report(client, companies, groq):

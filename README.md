@@ -53,7 +53,7 @@ The models run on [Groq](https://groq.com). Their names are set in one place, `c
 - **Rule gate:** `governance/policy.yaml` lists which models and tools each agent may use. Anything not listed is blocked.
 - **Private details removed:** emails, US-style phone numbers and US social security numbers in a check-in are replaced before it is saved or sent to the AI.
 - **Audit log:** every AI call, tool call and decision is saved in the database, without the check-in text itself. A reason written by the AI can still quote a few words.
-- **Human approval:** flagged check-ins count in the numbers, but their text stays out of the report until an admin approves it. If the AI is down, the check-in is saved and held the same way.
+- **Human approval:** flagged check-ins count in the numbers, but their text stays out of the report until an admin approves it. The report says how many are waiting. If the AI is down, the check-in is saved and held the same way.
 - **Company data kept apart:** the company comes from the login, and every query uses it.
 - **Invite links:** employees need a link from their admin. It works once and expires after 7 days. Creating a company needs a secret signup code.
 - **Limits:** 3 reports per company per day, 5 check-in tries per employee per day, 5 login tries per minute, and 20 requests per minute.
@@ -78,7 +78,7 @@ As its own app, it gets only the industry and the date, never the company name o
 
 ## Test results
 
-**Tests:** 219 automated tests pass. They use a fake AI, so they cost nothing. Three of them click through the pages in a real Chrome browser.
+**Tests:** 230 automated tests pass. They use a fake AI, so they cost nothing. Three of them click through the pages in a real Chrome browser.
 
 **Evals:** these use the real AI models on 20 made-up check-ins. Some are normal, some are risky, and some try to trick the AI.
 
@@ -87,10 +87,13 @@ As its own app, it gets only the industry and the date, never the company name o
 | 1 | 80% | 2 |
 | 2 | 90% | 1 |
 | 3 | 95% | 0 |
+| 4 (December 28) | 95% | 0 |
 
 **Read this with care:** I fixed things between the runs and tested on the same 20 check-ins each time. So this does not promise 95% on new ones. In run 3, one normal check-in was also held by mistake.
 
-The evals also check 4 made-up daily reports. All 4 passed in run 1, and 3 of 4 ran and passed in run 2. None could run in run 3, because Groq's free daily limit was used up. A complete run is still to do.
+The evals also check 4 made-up daily reports. All 4 passed in run 1, and 3 of 4 ran and passed in run 2. None could run in run 3, because Groq's free daily limit was used up. In run 4, everything ran and all 4 passed.
+
+Run 4 was done before the latest fix, which made two things clearer in the report: blocked check-ins, and check-ins waiting for approval.
 
 ## How to run it
 
@@ -198,4 +201,4 @@ This uses real Groq calls: about 45 of your free daily calls, in 3 to 5 minutes.
 
 **What is next**
 
-- Test on new check-ins the agents have not been tuned on, and finish a complete eval run.
+- Test on new check-ins the agents have not been tuned on.
