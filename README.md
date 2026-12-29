@@ -78,7 +78,7 @@ As its own app, it gets only the industry and the date, never the company name o
 
 ## Test results
 
-**Tests:** 213 automated tests pass. They use a fake AI, so they cost nothing. Three of them click through the pages in a real Chrome browser.
+**Tests:** 219 automated tests pass. They use a fake AI, so they cost nothing. Three of them click through the pages in a real Chrome browser.
 
 **Evals:** these use the real AI models on 20 made-up check-ins. Some are normal, some are risky, and some try to trick the AI.
 
@@ -188,7 +188,6 @@ This uses real Groq calls: about 45 of your free daily calls, in 3 to 5 minutes.
 
 **Known limits**
 
-- Several check-ins sent by one person at the same moment can all be saved, which makes that day's numbers wrong.
 - Names, addresses and most phone numbers from outside the US are not removed. Employee names and check-in texts are sent to Groq to write the report.
 - The app checks that news has a real link from the search, but does not open the page to confirm the story.
 - Groq's free plan allows about 100 calls per model per day. That is about 14 to 16 reports in total, for all companies together.
@@ -199,5 +198,4 @@ This uses real Groq calls: about 45 of your free daily calls, in 3 to 5 minutes.
 
 **What is next**
 
-- Allow only one saved check-in per person per day, even for clicks at the same moment.
 - Test on new check-ins the agents have not been tuned on, and finish a complete eval run.

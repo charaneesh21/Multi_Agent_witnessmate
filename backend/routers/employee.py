@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agents.manager import ManagerAgent
 from backend.auth import create_token, require_admin, require_employee
 from backend.checkin_limit import count_checkin_try
-from backend.clock import day_range, utc_now
+from backend.clock import day_range, local_day, utc_now
 from backend.database.connection import get_db
 from backend.database.models import Employee
 from backend.schemas.employee import (
@@ -57,6 +57,12 @@ def _hash(password: str) -> str:
 
 def _verify(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode(), hashed.encode())
+
+def _already_submitted() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="You have already submitted your daily check-in today.",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -186,7 +192,7 @@ async def submit(
     company_id = int(payload["company_id"])
     today = day_range()
 
-    # Enforce one submission per day
+    # Quick check first, so a second check-in doesn't use an AI call
     existing = (
         await db.execute(
             text(
@@ -198,10 +204,7 @@ async def submit(
     ).fetchone()
 
     if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="You have already submitted your daily check-in today.",
-        )
+        raise _already_submitted()
 
     await count_checkin_try(db, emp_id)
 
@@ -219,12 +222,15 @@ async def submit(
             detail=result.message
         )
 
-    # Persist the submission
+    # Persist the submission. If another one was saved while the AI was reading
+    # this one, the database refuses it (uq_one_checkin_per_day).
+    now = utc_now()
     insert = await db.execute(
         text(
             "INSERT INTO daily_submissions "
-            "(employee_id, tasks_completed, blockers, next_day_plan, mood, submitted_at) "
-            "VALUES (:eid, :tasks, :blockers, :plan, :mood, :now)"
+            "(employee_id, tasks_completed, blockers, next_day_plan, mood, submitted_at, work_day) "
+            "VALUES (:eid, :tasks, :blockers, :plan, :mood, :now, :day) "
+            "ON CONFLICT (employee_id, work_day) DO NOTHING"
         ),
         {
             "eid": emp_id,
@@ -232,9 +238,12 @@ async def submit(
             "blockers": clean["blockers"],
             "plan": clean["next_day_plan"],
             "mood": clean["mood"],
-            "now": utc_now().isoformat(),
+            "now": now.isoformat(),
+            "day": local_day(now).isoformat(),
         },
     )
+    if insert.rowcount == 0:
+        raise _already_submitted()
     if result.hold_reason:
         hold_for_approval(db, company_id, insert.lastrowid, result.hold_reason)
     await db.commit()

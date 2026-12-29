@@ -36,6 +36,11 @@ def _company_timezone() -> ZoneInfo:
     return ZoneInfo(company.get("timezone", "UTC"))
 
 
+def local_day(moment: datetime) -> date:
+    """The company's calendar day at this UTC moment."""
+    return moment.replace(tzinfo=timezone.utc).astimezone(_company_timezone()).date()
+
+
 def day_range(day: date | None = None) -> DayRange:
     """UTC start and end of a local day (default: today).
 
@@ -43,7 +48,7 @@ def day_range(day: date | None = None) -> DayRange:
     """
     tz = _company_timezone()
     if day is None:
-        day = utc_now().replace(tzinfo=timezone.utc).astimezone(tz).date()
+        day = local_day(utc_now())
 
     def midnight_in_utc(d: date) -> str:
         local = datetime.combine(d, time.min, tzinfo=tz)

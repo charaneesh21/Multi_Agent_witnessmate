@@ -8,6 +8,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -73,10 +74,14 @@ class Employee(Base):
 
 
 # ---------------------------------------------------------------------------
-# DailySubmission  (unchanged – scoped via employee → company)
+# DailySubmission  (scoped via employee → company)
 # ---------------------------------------------------------------------------
 class DailySubmission(Base):
     __tablename__ = "daily_submissions"
+    # The database itself refuses a second check-in on the same day
+    __table_args__ = (
+        Index("uq_one_checkin_per_day", "employee_id", "work_day", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     employee_id: Mapped[int] = mapped_column(
@@ -86,6 +91,9 @@ class DailySubmission(Base):
     blockers: Mapped[str | None] = mapped_column(Text)
     next_day_plan: Mapped[str | None] = mapped_column(Text)
     mood: Mapped[int | None] = mapped_column(Integer)          # 1–5
+    # The day in the company's time zone, like "2026-12-28".
+    # Empty for check-ins saved before this column existed.
+    work_day: Mapped[str | None] = mapped_column(String(10))
     submitted_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )

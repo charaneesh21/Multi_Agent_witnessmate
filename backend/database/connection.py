@@ -4,9 +4,10 @@ SQLite database connection and async session management.
 
 from collections.abc import AsyncGenerator
 
+from sqlalchemy import Connection, inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from backend.database.models import Base
+from backend.database.models import Base, DailySubmission
 from config.settings import get_settings
 
 settings = get_settings()
@@ -41,10 +42,21 @@ audit_engine = create_async_engine(
 AuditSessionLocal = async_sessionmaker(bind=audit_engine, expire_on_commit=False)
 
 
+def _add_one_checkin_per_day_rule(conn: Connection) -> None:
+    """Upgrade a database made before the rule existed. No check-in is changed:
+    old ones keep an empty work_day, which the rule ignores."""
+    columns = {c["name"] for c in inspect(conn).get_columns("daily_submissions")}
+    if "work_day" not in columns:
+        conn.execute(text("ALTER TABLE daily_submissions ADD COLUMN work_day VARCHAR(10)"))
+    for index in DailySubmission.__table__.indexes:
+        index.create(conn, checkfirst=True)
+
+
 async def init_db() -> None:
-    """Create all tables if they don't exist. Called on app startup."""
+    """Create or upgrade the tables if needed. Called on app startup."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_add_one_checkin_per_day_rule)
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
