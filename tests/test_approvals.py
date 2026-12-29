@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from agents.writer_agent import _waiting_line
+from agents.writer_agent import HELD_MARK, _waiting_line
 from governance.approvals import AI_UNAVAILABLE
 from tests.conftest import GROQ_429, GROQ_DOWN, fetch
 
@@ -86,6 +86,16 @@ async def test_approved_text_appears_in_the_next_report(client, companies, groq)
     assert r.json() == {"approval_id": approval_id, "status": "approved"}
     await _report(client, companies.a, groq)
     assert _analyst_and_writer_saw(groq) == (True, True)
+    rules, notes = (m["content"] for m in groq.calls[-1]["messages"])
+    assert f"[{HELD_MARK}]: Tasks: TASKTEXT" in notes
+    assert HELD_MARK in rules and "Do not soften it" in rules
+
+
+async def test_normal_checkins_are_not_marked_as_held(client, companies, groq):
+    await client.post("/api/employee/submission", json=CHECKIN, headers=companies.a.employee)
+    await _report(client, companies.a, groq)
+    notes = groq.calls[-1]["messages"][1]["content"]
+    assert "TASKTEXT" in notes and HELD_MARK not in notes
 
 
 async def test_text_approved_the_next_day_is_reported_once(client, companies, groq, set_time):

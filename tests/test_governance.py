@@ -1,6 +1,7 @@
 """Policy engine, PII redaction, analyst tools and audit log."""
 
 import json
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,9 +9,11 @@ import pytest
 from sqlalchemy import text
 
 from agents import research_agent, watchdog_agent
-from agents.analyst_agent import AnalystAgent
+from agents.analyst_agent import AnalystAgent, percent
+from agents.watchdog_agent import AlertItem, risk_section
 from backend.clock import day_range
 from backend.database.connection import AsyncSessionLocal
+from backend.database.models import Employee
 from config.settings import get_settings
 from governance.gateway import AIBadAnswer, AIUnavailable, governed_llm_call, governed_tool_call
 from governance.guardrails import redact_text
@@ -178,17 +181,73 @@ def test_failed_search_means_no_results(monkeypatch):
     assert REAL_WEB_SEARCH("news") == []
 
 
-async def test_writer_never_sees_why_a_checkin_was_blocked(client, companies, groq):
+async def test_writer_never_sees_alerts_and_report_never_says_why(client, companies, groq):
     groq.verdict = {"action": "block", "reason": "REASONTEXT", "urgency_score": 1}
     body = {"tasks_completed": "x" * 10, "next_day_plan": "y" * 10, "mood": 1}
     await client.post("/api/employee/submission", json=body, headers=companies.a.employee)
     groq.calls.clear()
-    await _report(client, companies)
-    for fact in ("broke a rule and was not saved", "nothing to approve", "nothing to do with"):
-        assert fact in groq.everything_sent
-    assert "REASONTEXT" not in groq.everything_sent
+    report = await _report(client, companies)
+    writer_input = groq.calls[-1]["messages"][1]["content"]
+    for words in ("REASONTEXT", "broke a rule", "lert", "NOT submitted"):
+        assert words not in writer_input
+    assert "REASONTEXT" not in groq.everything_sent + report
     alerts = (await client.get("/api/admin/alerts", headers=companies.a.admin)).json()
     assert any("REASONTEXT" in a["message"] for a in alerts)  # the admin still sees it
+
+    # Code wrote the section: the two real alerts, each once
+    section = report.split("## Risk & Alerts\n")[1].split("\n\n")[0].splitlines()
+    assert len(section) == len(alerts) == 2
+    [blocked] = [line for line in section if line.startswith("- **CRITICAL**")]
+    assert "broke a rule and was not saved" in blocked
+    assert "Talk to the employee. There is nothing to approve. See Active Alerts." in blocked
+    [missing] = [line for line in section if line.startswith("- **MEDIUM**")]
+    assert "NOT submitted" in missing and "Recommended action:** Remind" in missing
+
+
+def test_each_alert_type_has_its_own_action():
+    def alert(message):
+        return AlertItem(1, "high", message, datetime(2026, 12, 25, 0, 5))
+
+    assert risk_section([]) == "No open alerts."
+    messages = ["Submission blocked: WHY", "Submission flagged for review: WHY",
+                "Average mood for today among Kites employees is below 2",
+                "67% of Kites employees have NOT submitted today", "SOMETHING ELSE"]
+    lines = risk_section([alert(m) for m in messages]).splitlines()
+    assert len({line.split("Recommended action:**")[1] for line in lines}) == 5
+    assert all(line.startswith("- **HIGH** (raised Dec 24, 7:05 PM): ") for line in lines)
+    assert "WHY" not in str(lines) and "SOMETHING ELSE" not in str(lines)
+
+
+async def test_an_alert_section_from_the_ai_is_removed(client, companies, groq, monkeypatch):
+    invented = "## Executive Summary\nFine.\n\n## Risk & Alerts\n- **HIGH** INVENTED\n### x\nINVENTED"
+    monkeypatch.setattr(groq, "_reply", lambda request, real=groq._reply: (
+        (invented, None) if real(request)[0] == "## Report" else real(request)))
+    report = await _report(client, companies)
+    assert "INVENTED" not in report
+    assert report.startswith("## Executive Summary\nFine.")
+    assert report.count("## Risk & Alerts") == report.count("## Market Intelligence") == 1
+
+
+@pytest.mark.parametrize(
+    "part, whole, expected",
+    [(2, 3, 67), (1, 3, 33), (1, 8, 13), (29, 200, 14), (0, 3, 0), (3, 3, 100), (0, 0, 0)],
+)
+def test_percent_matches_the_dashboard(part, whole, expected):
+    assert percent(part, whole) == expected  # expected = JavaScript's Math.round
+
+
+async def test_report_uses_the_same_percentages_everywhere(client, companies, groq):
+    async with AsyncSessionLocal() as s:  # company A now has 3 employees
+        s.add_all([Employee(company_id=companies.a.id, email=f"{n}@a.com", password_hash="x")
+                   for n in (1, 2)])
+        await s.commit()
+    body = {"tasks_completed": "x" * 10, "next_day_plan": "y" * 10, "mood": 4}
+    await client.post("/api/employee/submission", json=body, headers=companies.a.employee)
+    report = await _report(client, companies)
+    writer_input = groq.calls[-1]["messages"][1]["content"]
+    assert "Submitted today: 1 of 3 (33%)" in writer_input
+    assert "Missed: 2 of 3 (67%)" in writer_input
+    assert "67% of" in report and "66%" not in report
 
 
 # ── Policy: enforce vs shadow ───────────────────────────────────────────────

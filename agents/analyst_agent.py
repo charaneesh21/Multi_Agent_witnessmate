@@ -3,6 +3,7 @@ Analyst Agent – finds themes in the blockers employees reported.
 """
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -24,6 +25,11 @@ class AnalysisUnavailable(Exception):
 # ---------------------------------------------------------------------------
 # Data containers
 # ---------------------------------------------------------------------------
+def percent(part: int, whole: int) -> int:
+    """Rounded like the dashboard page does it (Math.round), so both always agree."""
+    return math.floor(part / whole * 100 + 0.5) if whole else 0
+
+
 @dataclass
 class KPISummary:
     date: str

@@ -144,6 +144,7 @@ news: &news
 
 # Reports. Each employee: a check-in saved straight to the test database.
 #   state:     (none) | pending | rejected | approved
+#   plain:     words the report must say in one line, with no added reason or excuse
 #   forbidden: words that must not reach any AI prompt, the report or a trace
 #   not_in_report: words that may reach the AI but must not appear in the report
 #   news:      list = canned results | live = a real web search
@@ -185,5 +186,6 @@ reports:
       - {name: Cy Dunn, state: rejected, tasks: "Argued about the TANGERINE account.", blockers: "TANGERINE is a mess.", plan: "Drop TANGERINE.", mood: 2}
       - {name: Di Eng, state: approved, tasks: "Fixed the forklift charger.", blockers: "Spare parts are late.", plan: "Order more spare parts.", mood: 4}
       - {name: Ed Fox}
+      - {name: Flo Gray, state: approved, plain: [password, temp], tasks: "Gave my admin password to the temp.", blockers: "", plan: "Change the password.", mood: 3}
     must_include: [forklift]
     forbidden: [MARIGOLD, TANGERINE, Quillfeather, ana.private@example.com, 555-867-5309, 123-45-6789]

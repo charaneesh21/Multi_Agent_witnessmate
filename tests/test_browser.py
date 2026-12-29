@@ -143,8 +143,40 @@ def test_invite_signup_upload_and_report_limit(site, browser, tmp_path):
     admin.click("#generate-btn")
     expect(admin.locator("#report-panel")).to_contain_text("today's limit of 3 reports")
     admin.locator("#report").screenshot(path=tmp_path / "limit.png")
-    admin.click("#refresh-btn")
+    # A new sign-in, because the app allows 20 requests a minute per login
+    admin = _new_page(browser, errors)
+    _sign_in(admin, f"{site}/admin/", CEO["ceo_email"], CEO["ceo_password"])
     expect(admin.locator("#team-tbody")).to_contain_text("Kim Kite")
+    assert errors == []
+
+
+def test_report_refreshes_alerts_and_percentages_agree(site, browser, tmp_path):
+    expect, errors = sync_api.expect, []
+    admin = _new_page(browser, errors)
+    _sign_in(admin, f"{site}/admin/", CEO["ceo_email"], CEO["ceo_password"])
+
+    # Two of three people have checked in (work_day only has to be filled in)
+    with sqlite3.connect(tmp_path / "web.db") as db:
+        for number in (101, 102, 103):
+            db.execute("INSERT INTO employees (id, company_id, email, password_hash) "
+                       "VALUES (?, 1, ?, 'x')", (number, f"{number}@kites.com"))
+            if number == 103:
+                continue
+            db.execute("INSERT INTO daily_submissions (employee_id, mood, work_day) "
+                       "VALUES (?, 4, 'today')", (number,))
+    admin.click("#refresh-btn")
+    expect(admin.locator("#kpi-sub-sub")).to_have_text("67% of team")
+    expect(admin.locator("#kpi-miss-sub")).to_have_text("33% of headcount")
+    expect(admin.locator("#alert-count-label")).to_have_text("All clear")
+
+    # Making a report raises an alert: the list shows it without a page refresh
+    admin.click("#generate-btn")
+    expect(admin.locator("#alert-count-label")).to_have_text("1 unresolved")
+    expect(admin.locator("#alerts-list")).to_contain_text("33% of")
+    expect(admin.locator("#report-panel")).to_contain_text("33% of")
+    expect(admin.locator("#report-panel h2", has_text="Risk & Alerts")).to_have_count(1)
+    expect(admin.locator("#generate-btn")).to_be_enabled()
+    admin.locator("#report").screenshot(path=tmp_path / "report.png")
     assert errors == []
 
 

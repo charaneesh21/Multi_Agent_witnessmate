@@ -834,8 +834,9 @@
         metaEl.textContent =
           `Report #${data.report_id} · Generated ${fmtDateTime(data.generated_at)} · ${data.alert_count} alert(s)`;
 
-        // Refresh KPIs and history after report generation
+        // Refresh everything a new report can change
         loadKPIs();
+        loadAlerts();
         loadHistory();
       } catch (err) {
         loading.classList.remove('visible');

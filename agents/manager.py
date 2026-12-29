@@ -6,7 +6,7 @@ Public API (called by FastAPI routers):
   verdict = await manager.handle_employee_submission(submission_data, company_id)
 """
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime
 
 import yaml
@@ -16,7 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agents.analyst_agent import AnalysisUnavailable, AnalystAgent, KPISummary
 from agents.research_agent import IntelligenceBrief, ResearchAgent
 from agents.research_client import ask_research_service
-from agents.watchdog_agent import AlertItem, WatchdogAgent, WatchdogVerdict
+from agents.watchdog_agent import (
+    BLOCKED_ALERT,
+    AlertItem,
+    WatchdogAgent,
+    WatchdogVerdict,
+    risk_section,
+)
 from agents.writer_agent import ReportContext, WriterAgent
 from backend.clock import day_range, utc_now
 from config.settings import get_settings
@@ -36,24 +42,6 @@ logger = logging.getLogger(__name__)
 def _load_template() -> dict:
     with open(settings.active_template_path, encoding="utf-8") as fh:
         return yaml.safe_load(fh)
-
-
-_BLOCKED = "Submission blocked: "
-_OLD_FLAGGED = "Submission flagged for review: "  # alerts saved before approvals existed
-_BLOCKED_FOR_WRITER = (
-    "A check-in broke a rule and was not saved. There is nothing to approve. "
-    "This has nothing to do with the team's work blockers."
-)
-
-
-def _hide_check_in_reason(alert: AlertItem) -> AlertItem:
-    """The admin sees the full reason, but it can quote the check-in, so the
-    Writer (and the report) only learn that it happened."""
-    if alert.message.startswith(_BLOCKED):
-        return replace(alert, message=_BLOCKED_FOR_WRITER)
-    if alert.message.startswith(_OLD_FLAGGED):
-        return replace(alert, message="A check-in was flagged")
-    return alert
 
 
 async def _persist_report(
@@ -194,7 +182,9 @@ class ManagerAgent:
         sub_text_rows = await db.execute(
             text(
                 "SELECT e.name, e.department, ds.tasks_completed, ds.blockers, ds.next_day_plan, "
-                "datetime(ds.submitted_at) < :start AS is_late "
+                "datetime(ds.submitted_at) < :start AS is_late, "
+                "EXISTS (SELECT 1 FROM approvals ap WHERE ap.submission_id = ds.id "
+                "AND ap.status = 'approved') AS was_held "
                 "FROM daily_submissions ds "
                 "JOIN employees e ON ds.employee_id = e.id "
                 f"WHERE e.company_id = :cid AND {REPORTABLE_TEXT_SQL}"
@@ -209,6 +199,7 @@ class ManagerAgent:
                 "blockers": row.blockers,
                 "next_day_plan": row.next_day_plan,
                 "is_late": bool(row.is_late),
+                "was_held": bool(row.was_held),
             }
             for row in sub_text_rows
         ]
@@ -252,7 +243,7 @@ class ManagerAgent:
         ctx = ReportContext(
             kpis=kpis,
             market_brief=market_brief,
-            alerts=[_hide_check_in_reason(a) for a in alerts],
+            risk_section=risk_section(alerts),
             report_sections=report_sections or None,
             company_name=company_name,
             submission_summaries=submission_summaries,
@@ -306,7 +297,7 @@ class ManagerAgent:
         if verdict.action == "block":
             # Saved in its own transaction: rejecting the request rolls back its session.
             await save_alert(
-                company_id, "critical", f"{_BLOCKED}{verdict.reason}"
+                company_id, "critical", f"{BLOCKED_ALERT}{verdict.reason}"
             )
             return SubmissionResult(
                 accepted=False,

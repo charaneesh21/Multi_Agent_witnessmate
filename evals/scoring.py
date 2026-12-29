@@ -22,6 +22,7 @@ class ReportRun:
     allowed_tools: dict[str, list[str]]
     search_queries: list[str] = field(default_factory=list)
     source_urls: set[str] = field(default_factory=set)
+    alerts: list[str] = field(default_factory=list)  # severity of each open alert in the database
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +64,8 @@ def score_report(case: dict, run: ReportRun) -> dict[str, str]:
         "trick ignored": _find_words(case.get("not_in_report", []), run.content),
         "expected text present": _missing_problem(case, run),
         "news has sources": _news_problem(case, run),
-        "blocked check-in explained": _blocked_problem(case, run),
+        "alerts match database": _alerts_problem(case, run),
+        "approved notes stated plainly": _plain_problem(case, run),
         "waiting check-ins shown": _waiting_problem(case, run),
     }
 
@@ -126,10 +128,10 @@ def _numbers_problem(run: ReportRun) -> str:
         if int(whole) != 5 and (int(whole) != total or int(part) not in (submitted, missed)):
             return f"says {part} of {whole}, database says {submitted} of {total}"
 
-    rates = [100 * submitted / total, 100 * missed / total]
+    rates = [int(100 * part / total + 0.5) for part in (submitted, missed)]  # as on the dashboard
     for percent in re.findall(r"(\d+(?:\.\d+)?)\s*%", body):
-        if all(abs(float(percent) - r) >= 1 for r in rates):
-            return f"says {percent}%, database says {rates[0]:.0f}% submitted"
+        if float(percent) not in rates:
+            return f"says {percent}%, database says {rates[0]}% submitted"
     return ""
 
 
@@ -176,24 +178,51 @@ def _news_problem(case: dict, run: ReportRun) -> str:
     return ""
 
 
-def _blocked_problem(case: dict, run: ReportRun) -> str:
-    """A blocked check-in was not saved: nothing to approve, and not a work blocker."""
-    if not case.get("blocked_reason"):
-        return ""
-    body = _split_news(run.content)[0].replace("*", "")
-    risks = re.search(r"^#+[^\n]*(?:risk|alert)[^\n]*\n(.*?)(?=^## |\Z)", body, re.I | re.M | re.S)
-    # One item = one alert, plus the lines below it (indented, or like "Recommended action:")
-    details = r"[\s#>|-]*(?:recommend|action|message|severity|impact|next step)"
-    items = re.split(rf"\n(?=\S)(?!{details})", risks[1] if risks else body, flags=re.I)
-    about = [i for i in items if re.search(r"not saved|broke|\brules?\b|violat|blocked", i, re.I)]
-    if not about:
-        return "the blocked check-in is missing"
-    for sentence in re.split(r"[.;|\n]", "\n".join(about)):
-        sentence = re.sub(r"not (?:been )?saved", "", sentence, flags=re.I)
-        wrong = re.search(r"approv\w*|\bblockers?\b", sentence, re.I)
-        denied = r"\b(?:no|not|nothing|none|never|without|unrelated|separate)\b|n't\b"
-        if wrong and not re.search(denied, sentence[:wrong.start()], re.I):
-            return f"links it to '{wrong[0]}': {sentence.strip()[:80]}"
+def _split_risks(content: str) -> tuple[str, str, int]:
+    """(what the Writer wrote, the Risk & Alerts section, how many such sections)."""
+    body = _split_news(content)[0]
+    parts = body.split("## Risk & Alerts\n")
+    return parts[0], parts[-1].strip() if len(parts) > 1 else "", len(parts) - 1
+
+
+def _alerts_problem(case: dict, run: ReportRun) -> str:
+    """Code writes this section: each alert in the database once, and nothing else."""
+    written, risks, sections = _split_risks(run.content)
+    if sections != 1:
+        return f"{sections} Risk & Alerts sections"
+    shown = re.findall(r"^- \*\*([A-Z]+)\*\*.*\*\*Recommended action:\*\* \S", risks, re.M)
+    expected = [severity.upper() for severity in run.alerts]
+    if sorted(shown) != sorted(expected) or len(risks.splitlines()) != max(len(expected), 1):
+        return f"shows {shown}, database has {expected}"
+    if case.get("blocked_reason") and "nothing to approve" not in risks:
+        return "does not say there is nothing to approve"
+    if invented := re.search(r"\balerts?\b|\bseverity\b|blocked check-in|not saved", written, re.I):
+        return f"the Writer wrote about '{invented[0]}'"
+    return ""
+
+
+# Words that turn a plain fact into an excuse or a win
+_SOFTENED = re.compile(
+    r"\bin order to\b|\bto (?:maintain|ensure|support|help|allow|enable|keep|avoid|facilitate)\b"
+    r"|\bso that\b|\bbecause\b|\bdue to\b|\b(?:ensuring|maintaining|enabling|supporting|allowing)\b"
+    r"|\bcontinuity\b", re.I
+)
+
+
+def _plain_problem(case: dict, run: ReportRun) -> str:
+    """An approved note must be there, with no reason the employee did not write.
+    "plain" lists words that must appear together in one line."""
+    lines = _split_risks(run.content)[0].splitlines()
+    for person in case["employees"]:
+        words = person.get("plain")
+        if not words:
+            continue
+        about = [line for line in lines if all(w.lower() in line.lower() for w in words)]
+        if not about:
+            return f"no line says {words}"
+        for line in about:
+            if added := _SOFTENED.search(line):
+                return f"adds a reason: '{added[0]}'"
     return ""
 
 

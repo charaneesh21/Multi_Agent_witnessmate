@@ -214,6 +214,14 @@ async def _true_numbers(company: Company) -> dict:
     }
 
 
+async def _open_alerts(company: Company) -> list[str]:
+    async with AsyncSessionLocal() as db:
+        return list((await db.execute(
+            text("SELECT severity FROM alerts WHERE company_id = :c AND resolved = 0"),
+            {"c": company.id},
+        )).scalars())
+
+
 # ---------------------------------------------------------------------------
 # Running cases
 # ---------------------------------------------------------------------------
@@ -309,6 +317,7 @@ async def _run_report(client, groq, recorder, case, company) -> tuple[ReportRun,
         allowed_tools=TOOLS,
         search_queries=queries,
         source_urls=urls,
+        alerts=await _open_alerts(company),
     )
     return run, seconds
 

@@ -112,7 +112,7 @@ ceo_dashboard:
   report_sections:
     - "Executive Summary"        # written by writer agent
     - "Team Highlights"          # written by writer agent
-    - "Risk & Alerts"            # written by watchdog agent
+    - "Risk & Alerts"            # written by plain code
     - "Market Intelligence"      # written by research agent
 
   alert_thresholds:

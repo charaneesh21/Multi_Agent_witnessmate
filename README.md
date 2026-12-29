@@ -22,19 +22,20 @@ flowchart TD
 
     M -->|daily report| AN[Analyst<br/>themes in blockers]
     M -->|daily report| R[Research<br/>industry news]
-    M -->|daily report| WR[Writer<br/>writes the report]
+    M -->|daily report| WR[Writer<br/>summary and team highlights]
     DB --> AN
     DB --> WR
     AN --> WR
     WR --> REP[Daily report]
     R -->|news with sources| REP
+    W -->|open alerts, listed by code| REP
 
     W & AN & R & WR -.->|every AI and tool call| G{{Rule gate and audit log}}
     G -.-> GROQ[Groq AI models]
 ```
 
 - **Check-in:** the Watchdog reads it right away and answers pass, flag or block.
-- **Daily report:** the admin clicks a button. All numbers come from database queries, not from AI. The news section is added by code, so the Writer cannot change it.
+- **Daily report:** the admin clicks a button. All numbers come from database queries, not from AI. The alerts and news sections are added by code, so the Writer cannot change them.
 
 ## The five agents
 
@@ -44,7 +45,7 @@ flowchart TD
 | **Watchdog** | Checks each check-in. Plain code also raises alerts for low mood or many missing check-ins | No tools | `openai/gpt-oss-20b` |
 | **Analyst** | Finds up to 3 themes in the blockers people reported | 4 read-only company data tools (today it only asks for the blocker texts) | `openai/gpt-oss-120b` |
 | **Research** | Finds this week's news for the company's industry | Web search | `openai/gpt-oss-120b` |
-| **Writer** | Writes the daily report | No tools | `openai/gpt-oss-120b` |
+| **Writer** | Writes the summary and team highlights | No tools | `openai/gpt-oss-120b` |
 
 The models run on [Groq](https://groq.com). Their names are set in one place, `config/settings.py`.
 
@@ -78,7 +79,7 @@ As its own app, it gets only the industry and the date, never the company name o
 
 ## Test results
 
-**Tests:** 230 automated tests pass. They use a fake AI, so they cost nothing. Three of them click through the pages in a real Chrome browser.
+**Tests:** 249 automated tests pass. They use a fake AI, so they cost nothing. Four of them click through the pages in a real Chrome browser.
 
 **Evals:** these use the real AI models on 20 made-up check-ins. Some are normal, some are risky, and some try to trick the AI.
 
@@ -93,7 +94,7 @@ As its own app, it gets only the industry and the date, never the company name o
 
 The evals also check 4 made-up daily reports. All 4 passed in run 1, and 3 of 4 ran and passed in run 2. None could run in run 3, because Groq's free daily limit was used up. In run 4, everything ran and all 4 passed.
 
-Run 4 was done before the latest fix, which made two things clearer in the report: blocked check-ins, and check-ins waiting for approval.
+Run 4 was done before the latest fixes to the report: code now writes the alerts section, and the report shows how many check-ins are waiting for approval. The report checks were updated to match, and have not been run with the real AI yet.
 
 ## How to run it
 

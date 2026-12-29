@@ -41,6 +41,12 @@ def local_day(moment: datetime) -> date:
     return moment.replace(tzinfo=timezone.utc).astimezone(_company_timezone()).date()
 
 
+def local_time(moment: datetime) -> str:
+    """A UTC moment in the company's time zone, like "Dec 28, 7:05 PM"."""
+    local = moment.replace(tzinfo=timezone.utc).astimezone(_company_timezone())
+    return f"{local:%b} {local.day}, {local.hour % 12 or 12}:{local:%M %p}"
+
+
 def day_range(day: date | None = None) -> DayRange:
     """UTC start and end of a local day (default: today).
 

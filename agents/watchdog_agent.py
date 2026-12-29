@@ -11,7 +11,8 @@ from datetime import date, datetime
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.clock import day_range, utc_now
+from agents.analyst_agent import percent
+from backend.clock import day_range, local_time, utc_now
 from config.settings import get_settings
 from governance.audit import record_decision
 from governance.gateway import governed_llm_call
@@ -22,6 +23,12 @@ MODEL = get_settings().groq_fast_model
 
 MORALE_ALERT_BELOW = 2
 MISSED_SUBMISSIONS_PCT_THRESHOLD = 20
+
+# How each type of alert is recognised
+BLOCKED_ALERT = "Submission blocked: "
+OLD_FLAGGED_ALERT = "Submission flagged for review: "  # saved before approvals existed
+MOOD_ALERT = "Average mood for today among "
+MISSING_ALERT = " employees have NOT submitted today"
 
 # ---------------------------------------------------------------------------
 # Data containers
@@ -72,6 +79,35 @@ async def _persist_alert(
     )
     await db.commit()
     return result.lastrowid
+
+
+def _for_report(message: str) -> tuple[str, str]:
+    """(message, recommended action) for the report. A stored message can quote the
+    check-in, so only messages written by our own code are shown as they are."""
+    if message.startswith(BLOCKED_ALERT):
+        return (
+            "A check-in broke a rule and was not saved.",
+            "Talk to the employee. There is nothing to approve. See Active Alerts.",
+        )
+    if message.startswith(OLD_FLAGGED_ALERT):
+        return "A check-in was flagged.", "See Active Alerts, and talk to the employee if needed."
+    if message.startswith(MOOD_ALERT):
+        return f"{message}.", "Ask the team how they are doing and what would help."
+    if message.endswith(MISSING_ALERT):
+        return f"{message}.", "Remind the people who have not checked in yet."
+    return "An alert needs your attention.", "See Active Alerts."
+
+
+def risk_section(alerts: list[AlertItem]) -> str:
+    """The text under "Risk & Alerts": every open alert once, written by plain code."""
+    lines = []
+    for alert in alerts:
+        message, action = _for_report(alert.message)
+        lines.append(
+            f"- **{alert.severity.upper()}** (raised {local_time(alert.created_at)}): "
+            f"{message} **Recommended action:** {action}"
+        )
+    return "\n".join(lines) or "No open alerts."
 
 
 def _is_filler(tasks: str) -> bool:
@@ -217,7 +253,7 @@ class WatchdogAgent:
             await _persist_alert(
                 db,
                 "high",
-                f"Average mood for today among {company_name} employees is below {MORALE_ALERT_BELOW}",
+                f"{MOOD_ALERT}{company_name} employees is below {MORALE_ALERT_BELOW}",
                 company_id,
             )
 
@@ -225,7 +261,7 @@ class WatchdogAgent:
             await _persist_alert(
                 db,
                 "medium",
-                f"{int(missed_pct)}% of {company_name} employees have NOT submitted today",
+                f"{percent(total_employees - submissions_today, total_employees)}% of {company_name}{MISSING_ALERT}",
                 company_id,
             )
 
